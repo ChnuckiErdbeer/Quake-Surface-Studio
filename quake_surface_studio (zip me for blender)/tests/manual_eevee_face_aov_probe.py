@@ -264,33 +264,82 @@ def cleanup_scene(scene, meshes, materials, lights, cameras, worlds):
 
 
 def render_scene(scene, write_still=False):
-    bpy.ops.render.render(write_still=write_still, scene=scene.name)
+    """Render the probe scene in its own context and snapshot pass buffers.
 
+    Blender's Render Result is context-sensitive. Rendering a non-active scene
+    by name can produce a valid render file while leaving the UI's global
+    Render Result without that scene's layers. Temporarily activate/override
+    the probe scene, copy the pass data while it is active, then restore the
+    user's original scene before returning.
+    """
+    window = bpy.context.window
+    previous_scene = window.scene if window is not None else None
+    view_layer = scene.view_layers[0]
+
+    try:
+        if window is not None:
+            window.scene = scene
+            with bpy.context.temp_override(
+                window=window,
+                scene=scene,
+                view_layer=view_layer,
+            ):
+                bpy.ops.render.render(write_still=write_still)
+                return snapshot_render_passes(scene)
+        else:
+            with bpy.context.temp_override(
+                scene=scene,
+                view_layer=view_layer,
+            ):
+                bpy.ops.render.render(write_still=write_still)
+                return snapshot_render_passes(scene)
+    finally:
+        if window is not None and previous_scene is not None:
+            window.scene = previous_scene
+
+
+def snapshot_render_passes(scene):
+    """Copy render dimensions and pass buffers before leaving scene context."""
     result_image = bpy.data.images.get("Render Result")
     if result_image is None:
-        raise RuntimeError("Blender did not provide a Render Result image.")
+        raise RuntimeError(
+            f"Blender did not provide a Render Result image for {scene.name!r}."
+        )
 
     render_layers = getattr(result_image, "layers", None)
     if render_layers is None or len(render_layers) == 0:
+        context_scene = bpy.context.scene
+        context_name = context_scene.name if context_scene is not None else "<none>"
         raise RuntimeError(
-            "Render Result has no layers; cannot read pass buffers."
+            "Render Result has no layers for probe scene "
+            f"{scene.name!r} (current context scene: {context_name!r})."
         )
 
     render_layer = render_layers[0]
-    return result_image, render_layer
+    pass_buffers = {}
+    for render_pass in render_layer.passes:
+        pass_buffers[render_pass.name] = (
+            tuple(render_pass.rect),
+            int(render_pass.channels),
+        )
+
+    return {
+        "size": (int(result_image.size[0]), int(result_image.size[1])),
+        "passes": pass_buffers,
+    }
 
 
-def read_pass(render_layer, pass_name, expected_channels=None):
-    render_pass = render_layer.passes.get(pass_name)
-    if render_pass is None:
-        available = [item.name for item in render_layer.passes]
+def read_pass(render_capture, pass_name, expected_channels=None):
+    pass_data = render_capture["passes"].get(pass_name)
+    if pass_data is None:
+        available = sorted(render_capture["passes"])
         raise RuntimeError(
             f"Render pass '{pass_name}' was not produced. "
             f"Available passes: {', '.join(available)}"
         )
 
-    channels = int(render_pass.channels)
-    values = list(render_pass.rect)
+    values, channels = pass_data
+    values = list(values)
     if expected_channels is not None and channels != expected_channels:
         raise RuntimeError(
             f"Pass '{pass_name}' has {channels} channels; "
@@ -391,8 +440,8 @@ def render_receiver_only_reference(scene, combined_obj, receiver_material):
 
     try:
         combined_obj.hide_render = True
-        _, layer = render_scene(scene, write_still=False)
-        values, channels = read_pass(layer, "Combined")
+        render_capture = render_scene(scene, write_still=False)
+        values, channels = read_pass(render_capture, "Combined")
         return tuple(values), channels
     finally:
         combined_obj.hide_render = previous_hide_render
@@ -432,9 +481,9 @@ def run_probe(resolution, output_dir):
         # Baseline Combined pass: same mesh, materials, lights and camera,
         # before adding the AOV writer nodes.
         started = time.perf_counter()
-        _, baseline_layer = render_scene(scene, write_still=False)
+        baseline_capture = render_scene(scene, write_still=False)
         baseline_combined, baseline_channels = read_pass(
-            baseline_layer, "Combined"
+            baseline_capture, "Combined"
         )
         baseline_combined = tuple(baseline_combined)
         baseline_seconds = time.perf_counter() - started
@@ -446,18 +495,17 @@ def run_probe(resolution, output_dir):
 
         # AOV render: write the Combined pass to disk as well as the AOV pass.
         started = time.perf_counter()
-        render_result, aov_layer = render_scene(scene, write_still=True)
+        aov_capture = render_scene(scene, write_still=True)
         aov_render_seconds = time.perf_counter() - started
 
-        width = int(render_result.size[0])
-        height = int(render_result.size[1])
+        width, height = aov_capture["size"]
         pixel_count = width * height
 
         combined_values, combined_channels = read_pass(
-            aov_layer, "Combined"
+            aov_capture, "Combined"
         )
         aov_values, aov_channels = read_pass(
-            aov_layer, AOV_NAME, expected_channels=1
+            aov_capture, AOV_NAME, expected_channels=1
         )
 
         expected_combined_size = pixel_count * combined_channels
