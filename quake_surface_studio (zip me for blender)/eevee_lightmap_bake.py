@@ -663,11 +663,13 @@ def _make_chart_frame(obj, chart, sample_spacing=16.0, guard_pixels=2):
     return frame
 
 
-def _setup_camera(scene, frame):
+def _setup_camera(scene, frame, state):
     camera_data = bpy.data.cameras.new("QSS Eevee Chart Camera [Temporary]")
+    state.setdefault("cameras", []).append(camera_data)
     camera_data.type = "ORTHO"
     camera_data.sensor_fit = "HORIZONTAL"
     camera_data.ortho_scale = frame["orthographic_width"]
+    camera_data.clip_end = max(10000.0, float(frame["camera_offset"]) * 4.0)
     camera_obj = bpy.data.objects.new(
         "QSS Eevee Chart Camera [Temporary]", camera_data
     )
@@ -771,7 +773,7 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
         scene = state["scene"]
         try:
             _configure_capture_scene(scene, frame, output_dir, chart_index)
-            camera = _setup_camera(scene, frame)
+            camera = _setup_camera(scene, frame, state)
             view_layer = scene.view_layers[0]
             aov = view_layer.aovs.add()
             aov.name = AOV_NAME
