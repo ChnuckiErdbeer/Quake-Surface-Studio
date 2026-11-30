@@ -37,7 +37,25 @@ This verifies the Blender 5.3 Eevee render API, orthographic chart projection, p
 
 A chart render must include the target face's illumination while excluding unrelated camera-visible surfaces, without removing those surfaces as shadow casters. The imported BSP is a single combined mesh, so object-level visibility is insufficient.
 
-Prototype candidate: render the complete scene and use a per-face mask/ID pass to retain only pixels belonging to the chart's receiver faces. Validate material-index or attribute-based masking on a combined mesh in Eevee 5.3. Do not assume Cycles-only ray visibility controls work in Eevee.
+Stage 0 was run by the user in Blender 5.3.0. Eevee rendered the 256x256 test scene in about 0.43 seconds and returned non-empty image pixels. This confirms basic scene rendering, orthographic projection and pixel readback. The top-down camera also sees the blocker itself, so this is not yet a receiver-only shadow result and does not validate target-face isolation.
+
+### Blender 5.3 pass constraints
+
+The Blender 5.3 Passes manual labels both Object Index and Material Index passes as **Cycles only**. Do not base an Eevee implementation on those built-in index passes.
+
+Shader AOVs are the current candidate to test. The 5.3 manual documents AOV Output nodes and custom AOV passes, and the 5.3 Python API exposes ViewLayer AOV definitions. This is not yet runtime-verified for this probe.
+
+Prototype candidate:
+1. Keep all original BSP geometry present in the render scene so non-target surfaces remain shadow casters.
+2. Use temporary mesh/material copies for the experiment; do not mutate the source imported mesh or its production materials.
+3. For target receiver polygons, assign temporary material variants that preserve their existing shader graph but write a reserved scalar Shader AOV tag (for example 1.0).
+4. Enable and read that AOV in Eevee 5.3. Pixels tagged as the target receiver are the only pixels eligible for chart sampling; other visible BSP faces must not be sampled into the target chart.
+5. Compare the Combined render before/after adding the AOV variants to confirm the mask instrumentation does not alter visible lighting.
+6. Verify that other polygons still cast shadows onto target polygons even though only target polygons write the receiver AOV.
+
+The key acceptance criteria are: a clean target-face mask on a combined mesh; unchanged Combined lighting; and preserved cast shadows from all non-target geometry. Do not assume Cycles-only ray visibility controls work in Eevee.
+
+If Shader AOV tagging cannot be made reliable on the combined mesh, stop and revise the architecture rather than shipping a bake that silently loses occlusion.
 
 If a reliable per-face mask cannot be extracted without changing the lighting/shadow solution, stop and revise the architecture rather than shipping a bake that silently loses occlusion.
 
