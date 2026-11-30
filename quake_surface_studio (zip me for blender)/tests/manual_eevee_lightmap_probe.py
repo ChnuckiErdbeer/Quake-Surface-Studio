@@ -262,7 +262,6 @@ def main():
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
-    original_area = bpy.context.area
     probe_scene = None
     meshes = []
     materials = []
@@ -319,14 +318,8 @@ def main():
                 probe_scene, meshes, materials, lights, cameras, world
             )
 
-    # When run from the Text Editor or Python Console, show the PNG in-place.
-    # Other editor areas are left alone.
-    if image is not None and original_area is not None:
-        if original_area.type in {"TEXT_EDITOR", "CONSOLE"}:
-            original_area.type = "IMAGE_EDITOR"
-            original_area.spaces.active.image = image
-        elif original_area.type == "IMAGE_EDITOR":
-            original_area.spaces.active.image = image
+    # Keep the caller's editor and UI context untouched. The result image
+    # remains loaded as a Blender image datablock for manual viewing.
 
     if image is not None:
         window_manager = bpy.context.window_manager
