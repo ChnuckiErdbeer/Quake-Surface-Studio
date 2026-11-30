@@ -22656,3 +22656,37 @@ Sources: Blender 5.3 Cycles light sync https://github.com/blender/blender/blob/v
 4. Verify `Last bake native delay profiles` shows delay-0 energy 0.25 and `Last bake native delay lamp values` shows the corresponding reduced energy range.
 5. If profile/energy values are correct but the bake still remains bright, investigate the actual Cycles light node output and scene contribution; this rules out config propagation.
 6. To test Source Radius, use a strong temporary multiplier (e.g. ×8) and compare a cast-shadow edge. Check that the diagnostic radius grows by ×8. Eevee Cutoff must only be tested in Eevee.
+
+
+---
+
+## SLOPGATE project session — 2026-11-30
+
+### User
+
+“Hi! Welcome to SLOPGATE. Go to [the `fix/v0.11.1-metadata-style-order-test` AI chat history branch] and study the handoff.
+
+You are now responsible of contiunuing this documentation for later versions of you.
+
+Also here is the output from `manual_eevee_face_aov_probe.py`:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers; cannot read pass buffers.
+See Blender system console for the traceback.
+```”
+
+### Assistant — repository review and diagnosis
+
+- Read the maintained `SLOPGATE_AI_Handoff.md` on `fix/v0.11.1-metadata-style-order-test`, reviewed the conversation archive instructions, and inspected the experiment branch and draft PR #6.
+- Confirmed Stage 0 was user-run and passed in Blender 5.3.0: Eevee (`BLENDER_EEVEE)), 256×256, 0.4316 s, 8,192 sampled pixels, 7,878 lit samples, max luminance 1.0, mean luminance 0.86987.
+- Inspected `manual_eevee_face_aov_probe.py`. The first Stage 1 run failed while reading the global `Render Result` after rendering a temporary non-active scene by name. It failed before AOV/mask/Combined/shadow checks could report results. This does not establish that Eevee AOVs fail.
+- Patched the harness to activate the probe scene, render with a scene/view-layer context override, immediately snapshot pass buffers and dimensions, and restore the user's scene in a `finally` block.
+- Patch commit: `93a1a9d375adecd0f013c5a6155d06f257644f10` on `experiment/eevee-lightmap-capture-spike`.
+- Updated the maintained handoff and this append-only archive. The spike design note and PR description are being aligned with the real test outcome.
+
+### Status and next user action
+
+The render-context fix is source-committed, not Blender-runtime-tested. Stage 1 remains blocked pending the user's rerun of the latest script. If it completes, inspect all report checks and both generated images before deciding whether Shader AOVs can isolate target faces while retaining blocker shadows. No production add-on or Cycles behavior changed; no new installable production build is implied by this script-only experiment.
