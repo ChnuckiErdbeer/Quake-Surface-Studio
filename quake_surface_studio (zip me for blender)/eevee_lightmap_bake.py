@@ -1,0 +1,837 @@
+"""Experimental Eevee world-chart capture adapter for SLOPGATE.
+
+This module is intentionally not wired into the production bake operator yet.
+It duplicates only the active map collection into a disposable render scene,
+adds per-face Shader AOV writers to temporary material copies, and captures
+one or more world-aligned charts to linear OpenEXR files. The production atlas
+is never modified.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+import time
+
+import bpy
+from mathutils import Matrix, Vector
+
+from . import bsp, lightmap_export
+
+
+AOV_NAME = "QSS_ChartTarget"
+REPORT_NAME = "QSS Eevee Chart Capture Report"
+
+
+def _collection_objects(collection):
+    result = set()
+
+    def visit(item):
+        result.update(item.objects)
+        for child in item.children:
+            visit(child)
+
+    if collection is not None:
+        visit(collection)
+    return result
+
+
+def _active_map_objects(obj):
+    collection_name = str(obj.get("qss_map_collection", "") or "")
+    collection = bpy.data.collections.get(collection_name) if collection_name else None
+    if collection is None:
+        raise RuntimeError(
+            "The selected BSP object has no valid SLOPGATE map collection. "
+            "Re-import or repair the map collection before probing."
+        )
+    return _collection_objects(collection)
+
+
+def collect_world_charts(obj):
+    """Group receiver polygons by their persisted SLOPGATE world-chart metadata."""
+    mesh = obj.data
+    names = (
+        "qss_bsp_face_id",
+        "qss_bsp_model_id",
+        "qss_lm_has_data",
+        "qss_lm_world_chart",
+        "qss_lm_atlas_x",
+        "qss_lm_atlas_y",
+        "qss_lm_chart_s_min",
+        "qss_lm_chart_t_min",
+        "qss_lm_chart_axis_s",
+        "qss_lm_chart_axis_t",
+        "qss_lm_chart_width",
+        "qss_lm_chart_height",
+    )
+    attributes = {name: mesh.attributes.get(name) for name in names}
+    missing = [
+        name for name, attribute in attributes.items()
+        if attribute is None or len(attribute.data) != len(mesh.polygons)
+    ]
+    if missing:
+        raise RuntimeError(
+            "The active map is missing current world-chart metadata: "
+            + ", ".join(missing)
+            + ". Re-import the BSP to rebuild its lightmap charts."
+        )
+
+    grouped = {}
+    for polygon_index, polygon in enumerate(mesh.polygons):
+        if not bool(attributes["qss_lm_has_data"].data[polygon_index].value):
+            continue
+        if not bool(attributes["qss_lm_world_chart"].data[polygon_index].value):
+            continue
+
+        axis_s = tuple(
+            float(value)
+            for value in attributes["qss_lm_chart_axis_s"].data[polygon_index].vector
+        )
+        axis_t = tuple(
+            float(value)
+            for value in attributes["qss_lm_chart_axis_t"].data[polygon_index].vector
+        )
+        chart = {
+            "axis_s": axis_s,
+            "axis_t": axis_t,
+            "s_min": float(attributes["qss_lm_chart_s_min"].data[polygon_index].value),
+            "t_min": float(attributes["qss_lm_chart_t_min"].data[polygon_index].value),
+            "width": int(attributes["qss_lm_chart_width"].data[polygon_index].value),
+            "height": int(attributes["qss_lm_chart_height"].data[polygon_index].value),
+            "atlas_x": int(attributes["qss_lm_atlas_x"].data[polygon_index].value),
+            "atlas_y": int(attributes["qss_lm_atlas_y"].data[polygon_index].value),
+            "model_id": int(attributes["qss_bsp_model_id"].data[polygon_index].value),
+            "face_ids": [],
+            "polygon_indices": [],
+        }
+
+        key = (
+            chart["model_id"],
+            chart["atlas_x"],
+            chart["atlas_y"],
+            round(chart["s_min"], 5),
+            round(chart["t_min"], 5),
+            tuple(round(value, 6) for value in axis_s),
+            tuple(round(value, 6) for value in axis_t),
+            chart["width"],
+            chart["height"],
+        )
+        record = grouped.setdefault(key, chart)
+        record["face_ids"].append(
+            int(attributes["qss_bsp_face_id"].data[polygon_index].value)
+        )
+        record["polygon_indices"].append(polygon_index)
+
+    charts = list(grouped.values())
+    charts.sort(key=lambda item: (
+        -(item["width"] * item["height"]),
+        item["atlas_y"],
+        item["atlas_x"],
+        item["model_id"],
+    ))
+    if not charts:
+        raise RuntimeError(
+            "No world-aligned lightmap charts were found on the active BSP mesh."
+        )
+    return charts
+
+
+def _json_inline_entity_map(obj):
+    raw = str(obj.get("qss_inline_model_entities", "{}") or "{}")
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"Inline-model entity metadata is invalid: {exc}") from exc
+    return value if isinstance(value, dict) else {}
+
+
+def _transform_quake_point(point, model_entity):
+    if model_entity:
+        return tuple(
+            float(value)
+            for value in bsp.transform_inline_model_position(point, model_entity)
+        )
+    return tuple(float(value) for value in point)
+
+
+def _quake_to_blender_local(point, unit_scale, flip_z):
+    x, y, z = (float(value) for value in point)
+    if flip_z:
+        z = -z
+    return Vector((x * unit_scale, y * unit_scale, z * unit_scale))
+
+
+def _world_point(obj, point, model_entity, unit_scale, flip_z):
+    transformed = _transform_quake_point(point, model_entity)
+    return obj.matrix_world @ _quake_to_blender_local(
+        transformed, unit_scale, flip_z
+    )
+
+
+def _world_direction(obj, direction, model_entity, unit_scale, flip_z):
+    transformed = _transform_quake_point(direction, model_entity)
+    local = _quake_to_blender_local(transformed, unit_scale, flip_z)
+    return obj.matrix_world.to_3x3() @ local
+
+
+def _world_normal(obj, normal, model_entity, flip_z):
+    transformed = _transform_quake_point(normal, model_entity)
+    local = Vector(transformed)
+    if flip_z:
+        local.z = -local.z
+    normal_matrix = obj.matrix_world.to_3x3().inverted_safe().transposed()
+    result = normal_matrix @ local
+    if result.length <= 1e-10:
+        raise RuntimeError("The transformed chart normal is singular.")
+    return result.normalized()
+
+
+def build_world_capture_frame(obj, chart, *, sample_spacing=16.0, guard_pixels=2):
+    """Transform raw BSP chart coordinates into a valid Blender camera frame.
+
+    Quake inline-model origin/angles, unit scaling, optional Z reflection and
+    the map object's world matrix are all applied. Nonuniform or sheared chart
+    transforms are rejected because a square luxel grid cannot be represented
+    exactly by one orthographic raster under those transforms.
+    """
+    layout = lightmap_export.world_chart_capture_layout(
+        chart,
+        sample_spacing=sample_spacing,
+        guard_pixels=guard_pixels,
+    )
+    unit_scale = float(obj.get("qss_unit_scale", 0.0254))
+    if not math.isfinite(unit_scale) or unit_scale <= 0.0:
+        raise RuntimeError("The imported map has an invalid Quake unit scale.")
+    flip_z = bool(obj.get("qss_flip_z", False))
+    inline_entities = _json_inline_entity_map(obj)
+    model_entity = inline_entities.get(str(int(chart["model_id"])))
+
+    center_quake = layout["center"]
+    center_world = _world_point(
+        obj, center_quake, model_entity, unit_scale, flip_z
+    )
+    x_raw = _world_direction(
+        obj, chart["axis_s"], model_entity, unit_scale, flip_z
+    )
+    y_raw = _world_direction(
+        obj, chart["axis_t"], model_entity, unit_scale, flip_z
+    )
+    normal_world = _world_normal(
+        obj, chart["normal"], model_entity, flip_z
+    )
+
+    scale_x = x_raw.length
+    scale_y = y_raw.length
+    if scale_x <= 1e-10 or scale_y <= 1e-10:
+        raise RuntimeError("The transformed chart axes have zero length.")
+    if abs(scale_x - scale_y) > max(scale_x, scale_y) * 1e-4:
+        raise RuntimeError(
+            "The map object transform scales chart axes differently. "
+            "Apply a uniform object scale before using Eevee chart capture."
+        )
+    x_axis = x_raw.normalized()
+    y_axis = y_raw.normalized()
+    if abs(x_axis.dot(y_axis)) > 1e-4:
+        raise RuntimeError(
+            "The map object transform shears the chart plane. "
+            "Apply object transforms before using Eevee chart capture."
+        )
+
+    z_axis = x_axis.cross(y_axis)
+    if z_axis.length <= 1e-10:
+        raise RuntimeError("The transformed chart camera basis is singular.")
+    z_axis.normalize()
+
+    # A Z reflection changes handedness. Flip the camera's local Y axis when
+    # needed so its local +Z always points out of the receiving surface.
+    y_sign = 1
+    if z_axis.dot(normal_world) < 0.0:
+        y_axis.negate()
+        z_axis = x_axis.cross(y_axis).normalized()
+        y_sign = -1
+
+    world_sample_spacing = float(sample_spacing) * scale_x
+    offset_world = 1024.0 * unit_scale * scale_x
+    camera_position = center_world + z_axis * offset_world
+
+    camera_matrix = Matrix((
+        (x_axis.x, y_axis.x, z_axis.x, camera_position.x),
+        (x_axis.y, y_axis.y, z_axis.y, camera_position.y),
+        (x_axis.z, y_axis.z, z_axis.z, camera_position.z),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+
+    return {
+        "layout": layout,
+        "center_world": center_world,
+        "camera_position": camera_position,
+        "camera_matrix": camera_matrix,
+        "camera_x": x_axis,
+        "camera_y": y_axis,
+        "camera_z": z_axis,
+        "camera_y_sign": y_sign,
+        "world_sample_spacing": world_sample_spacing,
+        "orthographic_width": float(layout["width"]) * world_sample_spacing,
+        "orthographic_height": float(layout["height"]) * world_sample_spacing,
+        "pixel_size": world_sample_spacing,
+        "model_entity": model_entity,
+        "unit_scale": unit_scale,
+        "flip_z": flip_z,
+    }
+
+
+def _make_aov_material(source_material, value, created_materials):
+    if source_material is None:
+        material = bpy.data.materials.new("QSS Eevee Capture Null Material")
+        material.use_nodes = True
+        bsdf = material.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1.0)
+            bsdf.inputs["Roughness"].default_value = 1.0
+    else:
+        material = source_material.copy()
+        material.name = f"{source_material.name}_QSS_EEVEE_CAPTURE"
+        material.use_nodes = True
+    node = material.node_tree.nodes.new("ShaderNodeOutputAOV")
+    node.name = "QSS Temporary Chart AOV"
+    node.label = "QSS temporary chart target"
+    node.aov_name = AOV_NAME
+    color_input = node.inputs.get("Color")
+    if color_input is None:
+        bpy.data.materials.remove(material)
+        raise RuntimeError("Blender's Shader AOV Output node has no Color input.")
+    scalar = float(value)
+    color_input.default_value = (scalar, scalar, scalar, 1.0)
+    material.node_tree.update_tag()
+    created_materials.append(material)
+    return material
+
+
+def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, created_materials):
+    """Assign temporary 0/1 AOV material variants on a duplicated mesh only."""
+    source_mesh = source_obj.data
+    mesh = duplicate_obj.data
+    source_slots = list(source_mesh.materials)
+    if not source_slots:
+        source_slots = [None]
+
+    variants = []
+    for source_material in source_slots:
+        variants.append((
+            _make_aov_material(source_material, 0.0, created_materials),
+            _make_aov_material(source_material, 1.0, created_materials),
+        ))
+
+    mesh.materials.clear()
+    for non_target, target in variants:
+        mesh.materials.append(non_target)
+        mesh.materials.append(target)
+
+    for polygon in mesh.polygons:
+        source_slot = int(polygon.material_index)
+        if source_slot < 0 or source_slot >= len(variants):
+            source_slot = 0
+        is_target = polygon.index in target_polygon_indices
+        polygon.material_index = source_slot * 2 + (1 if is_target else 0)
+
+
+def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_polygon_indices):
+    capture_scene = bpy.data.scenes.new("QSS Eevee Chart Capture [Temporary]")
+    cloned_objects = {}
+    created_meshes = []
+    created_materials = []
+    created_lights = []
+    created_cameras = []
+    created_curves = []
+    created_worlds = []
+    compositor_tree = None
+
+    try:
+        for source in active_objects:
+            duplicate = source.copy()
+            duplicate.name = f"{source.name}_QSS_EEVEE_CAPTURE"
+            duplicate.parent = None
+            if source.data is not None:
+                duplicate.data = source.data.copy()
+                if source.type == "MESH":
+                    created_meshes.append(duplicate.data)
+                    target_indices = (
+                        target_polygon_indices if source == bsp_obj else set()
+                    )
+                    _instrument_mesh_object(
+                        source, duplicate, target_indices, created_materials
+                    )
+                elif source.type == "LIGHT":
+                    created_lights.append(duplicate.data)
+                elif source.type == "CAMERA":
+                    created_cameras.append(duplicate.data)
+                elif source.type in {"CURVE", "SURFACE", "FONT", "META"}:
+                    created_curves.append(duplicate.data)
+            capture_scene.collection.objects.link(duplicate)
+            duplicate.matrix_world = source.matrix_world.copy()
+            duplicate.hide_render = bool(source.hide_render)
+            cloned_objects[source] = duplicate
+
+        # Do not let a source parent reintroduce objects from the original scene.
+        for source, duplicate in cloned_objects.items():
+            if source.parent in cloned_objects:
+                duplicate.parent = cloned_objects[source.parent]
+                duplicate.matrix_world = source.matrix_world.copy()
+
+        original_world = source_scene.world
+        if original_world is not None:
+            world = original_world.copy()
+            world.name = "QSS Eevee Chart Capture World [Temporary]"
+        else:
+            world = bpy.data.worlds.new("QSS Eevee Chart Capture World [Temporary]")
+        created_worlds.append(world)
+        world.use_nodes = True
+        background = world.node_tree.nodes.get("Background")
+        if background is not None:
+            background.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+            background.inputs["Strength"].default_value = 0.0
+        capture_scene.world = world
+
+        return {
+            "scene": capture_scene,
+            "cloned_objects": cloned_objects,
+            "meshes": created_meshes,
+            "materials": created_materials,
+            "lights": created_lights,
+            "cameras": created_cameras,
+            "curves": created_curves,
+            "worlds": created_worlds,
+            "compositor": compositor_tree,
+        }
+    except Exception:
+        cleanup_capture_scene({
+            "scene": capture_scene,
+            "cloned_objects": cloned_objects,
+            "meshes": created_meshes,
+            "materials": created_materials,
+            "lights": created_lights,
+            "cameras": created_cameras,
+            "curves": created_curves,
+            "worlds": created_worlds,
+            "compositor": compositor_tree,
+        })
+        raise
+
+
+def _configure_capture_scene(scene, frame, output_dir, chart_index):
+    engine_items = scene.render.bl_rna.properties["engine"].enum_items
+    engine_ids = {item.identifier for item in engine_items}
+    if "BLENDER_EEVEE" in engine_ids:
+        scene.render.engine = "BLENDER_EEVEE"
+    elif "BLENDER_EEVEE_NEXT" in engine_ids:
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+    else:
+        raise RuntimeError(
+            "No supported Eevee engine identifier was found: "
+            + ", ".join(sorted(engine_ids))
+        )
+
+    layout = frame["layout"]
+    scene.render.resolution_x = int(layout["width"])
+    scene.render.resolution_y = int(layout["height"])
+    scene.render.resolution_percentage = 100
+    scene.render.pixel_aspect_x = 1.0
+    scene.render.pixel_aspect_y = 1.0
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.image_settings.color_depth = "32"
+    scene.render.image_settings.exr_codec = "ZIP"
+    scene.render.film_transparent = False
+    scene.render.use_compositing = True
+    scene.render.use_file_extension = False
+    scene.view_settings.exposure = 0.0
+    scene.view_settings.gamma = 1.0
+    try:
+        scene.view_settings.view_transform = "Raw"
+    except (TypeError, ValueError):
+        scene.view_settings.view_transform = "Standard"
+    try:
+        scene.view_settings.look = "None"
+    except (TypeError, ValueError):
+        pass
+    scene.render.filepath = os.path.join(
+        output_dir, f"qss_eevee_chart_{chart_index:03d}_combined.exr"
+    )
+
+
+def _make_compositor(scene, view_layer):
+    tree = bpy.data.node_groups.new(
+        "QSS Eevee Chart Capture Compositor [Temporary]",
+        "CompositorNodeTree",
+    )
+    tree.interface.new_socket(
+        name="Image",
+        in_out="OUTPUT",
+        socket_type="NodeSocketColor",
+    )
+    render_layers = tree.nodes.new("CompositorNodeRLayers")
+    render_layers.scene = scene
+    render_layers.layer = view_layer.name
+    output = tree.nodes.new("NodeGroupOutput")
+    scene.compositing_node_group = tree
+    tree.links.new(render_layers.outputs["Image"], output.inputs["Image"])
+    return tree, render_layers, output
+
+
+def _route_compositor(tree, output, source_socket):
+    destination = output.inputs.get("Image")
+    if destination is None:
+        raise RuntimeError("Compositor Group Output is missing its Image socket.")
+    for link in list(tree.links):
+        if link.to_node == output and link.to_socket == destination:
+            tree.links.remove(link)
+    tree.links.new(source_socket, destination)
+    tree.update_tag()
+
+
+def _capture_image(path, image_name):
+    if not os.path.isfile(path):
+        raise RuntimeError(f"Compositor did not write the expected OpenEXR: {path}")
+    image = bpy.data.images.load(path, check_existing=False)
+    image.name = image_name
+    if int(image.channels) < 3:
+        raise RuntimeError(
+            f"Capture image {path!r} has {image.channels} channels; RGB is required."
+        )
+    if int(image.size[0]) <= 0 or int(image.size[1]) <= 0:
+        raise RuntimeError(f"Capture image {path!r} has invalid dimensions.")
+    return image
+
+
+def _render_pass(scene, compositor, output, source_socket, output_path, image_name):
+    _route_compositor(compositor, output, source_socket)
+    scene.render.filepath = output_path
+    window = bpy.context.window
+    previous_scene = window.scene if window is not None else None
+    try:
+        if window is not None:
+            window.scene = scene
+            with bpy.context.temp_override(
+                window=window,
+                scene=scene,
+                view_layer=scene.view_layers[0],
+            ):
+                bpy.ops.render.render(write_still=True)
+        else:
+            with bpy.context.temp_override(
+                scene=scene,
+                view_layer=scene.view_layers[0],
+            ):
+                bpy.ops.render.render(write_still=True)
+    finally:
+        if window is not None and previous_scene is not None:
+            window.scene = previous_scene
+    return _capture_image(output_path, image_name)
+
+
+def _remove_image(image):
+    if image is not None and image.name in bpy.data.images:
+        bpy.data.images.remove(image)
+
+
+def _chart_sample_pixel(frame, sx, sy):
+    """Project one chart luxel centre into Blender's bottom-up EXR pixel buffer."""
+    layout = frame["layout"]
+    chart = frame["chart"]
+    axis_s = chart["axis_s"]
+    axis_t = chart["axis_t"]
+    normal = chart["normal"]
+    s_value = float(chart["s_min"]) + int(sx) * float(layout["sample_spacing"])
+    t_value = float(chart["t_min"]) + int(sy) * float(layout["sample_spacing"])
+    point = tuple(
+        axis_s[i] * s_value
+        + axis_t[i] * t_value
+        + normal[i] * float(chart["distance"])
+        for i in range(3)
+    )
+    world = _world_point(
+        frame["obj"], point, frame["model_entity"],
+        frame["unit_scale"], frame["flip_z"],
+    )
+    delta = world - frame["center_world"]
+    pixel_size = float(frame["pixel_size"])
+    width = int(layout["width"])
+    height = int(layout["height"])
+    pixel_x = (width - 1) * 0.5 + delta.dot(frame["camera_x"]) / pixel_size
+    pixel_y = (height - 1) * 0.5 + delta.dot(frame["camera_y"]) / pixel_size
+    return pixel_x, pixel_y
+
+
+def _sample_image_rgb(image, x, y):
+    width, height = int(image.size[0]), int(image.size[1])
+    ix, iy = int(round(float(x))), int(round(float(y)))
+    if ix < 0 or iy < 0 or ix >= width or iy >= height:
+        return None
+    channels = int(image.channels)
+    offset = (iy * width + ix) * channels
+    pixels = image.pixels
+    return tuple(float(pixels[offset + channel]) for channel in range(3))
+
+
+def _image_statistics(image):
+    channels = int(image.channels)
+    width, height = int(image.size[0]), int(image.size[1])
+    values = image.pixels[:]
+    total = width * height
+    minimum = float("inf")
+    maximum = float("-inf")
+    mean = 0.0
+    nonfinite = 0
+    for index in range(total):
+        offset = index * channels
+        for channel in range(3):
+            value = float(values[offset + channel])
+            if not math.isfinite(value):
+                nonfinite += 1
+                continue
+            minimum = min(minimum, value)
+            maximum = max(maximum, value)
+            mean += value
+    return {
+        "pixels": total,
+        "nonfinite_rgb_values": nonfinite,
+        "min_rgb": minimum if minimum != float("inf") else 0.0,
+        "max_rgb": maximum if maximum != float("-inf") else 0.0,
+        "mean_rgb": mean / max(1, total * 3 - nonfinite),
+    }
+
+
+def _make_chart_frame(obj, chart, sample_spacing=16.0, guard_pixels=2):
+    frame = build_world_capture_frame(
+        obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
+    )
+    frame["chart"] = chart
+    frame["obj"] = obj
+    return frame
+
+
+def _setup_camera(scene, frame):
+    camera_data = bpy.data.cameras.new("QSS Eevee Chart Camera [Temporary]")
+    camera_data.type = "ORTHO"
+    camera_data.sensor_fit = "HORIZONTAL"
+    camera_data.ortho_scale = frame["orthographic_width"]
+    camera_obj = bpy.data.objects.new(
+        "QSS Eevee Chart Camera [Temporary]", camera_data
+    )
+    scene.collection.objects.link(camera_obj)
+    camera_obj.matrix_world = frame["camera_matrix"]
+    scene.camera = camera_obj
+    return camera_obj
+
+
+def _set_report_text(report):
+    text = bpy.data.texts.get(REPORT_NAME)
+    if text is None:
+        text = bpy.data.texts.new(REPORT_NAME)
+    else:
+        text.clear()
+    text.write(report)
+    return text
+
+
+def _draw_report(self, context):
+    for line in self._lines:
+        self.layout.label(text=line)
+
+
+def cleanup_capture_scene(state):
+    if not state:
+        return
+    scene = state.get("scene")
+    if scene is None or scene.name not in bpy.data.scenes:
+        return
+    window = bpy.context.window
+    if window is not None and window.scene == scene:
+        window.scene = bpy.context.scene
+    for obj in list(scene.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+    tree = scene.compositing_node_group
+    scene.compositing_node_group = None
+    if tree is not None and tree.users == 0:
+        bpy.data.node_groups.remove(tree)
+
+    bpy.data.scenes.remove(scene)
+    for collection_name, values in (
+        ("meshes", state.get("meshes", ())),
+        ("materials", state.get("materials", ())),
+        ("lights", state.get("lights", ())),
+        ("cameras", state.get("cameras", ())),
+        ("curves", state.get("curves", ())),
+        ("worlds", state.get("worlds", ())),
+    ):
+        datablocks = getattr(bpy.data, collection_name)
+        for datablock in values:
+            if datablock is not None and datablock.users == 0:
+                datablocks.remove(datablock)
+
+
+def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, guard_pixels=2):
+    """Render actual imported BSP charts without touching the production atlas."""
+    if obj is None or obj.type != "MESH" or obj.get("qss_object_role") != "quake_bsp29":
+        raise RuntimeError("Select the imported SLOPGATE BSP mesh before running the probe.")
+    if context.mode != "OBJECT":
+        raise RuntimeError("Switch to Object Mode before running the chart capture probe.")
+    image = bpy.data.images.get(obj.get("qss_lightmap_image_name", ""))
+    if image is None:
+        raise RuntimeError("The active map's working lightmap atlas is missing.")
+    charts = collect_world_charts(obj)
+    selected_charts = charts[:max(1, int(max_charts))]
+    objects = _active_map_objects(obj)
+    if obj not in objects:
+        raise RuntimeError("The selected BSP mesh is not inside its own active map collection.")
+
+    output_dir = tempfile.mkdtemp(prefix="qss_eevee_chart_capture_")
+    reports = [
+        "SLOPGATE Eevee World-Chart Capture Probe",
+        f"Blender: {bpy.app.version_string}",
+        f"Engine: Eevee",
+        f"Active map: {obj.name}",
+        f"Map objects cloned: {len(objects)}",
+        f"Charts available: {len(charts)}",
+        f"Charts captured: {len(selected_charts)}",
+        f"Output directory: {output_dir}",
+        "Production atlas: NOT MODIFIED",
+        "Color output: 32-bit OpenEXR from compositor",
+        "",
+    ]
+    start_total = time.perf_counter()
+    loaded_images = []
+    total_samples = 0
+    total_tagged = 0
+    total_missing = 0
+    total_nonfinite = 0
+
+    for chart_index, chart in enumerate(selected_charts, start=1):
+        chart_start = time.perf_counter()
+        frame = _make_chart_frame(
+            obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
+        )
+        state = _clone_map_to_capture_scene(
+            context.scene, objects, obj, set(chart["polygon_indices"])
+        )
+        scene = state["scene"]
+        try:
+            _configure_capture_scene(scene, frame, output_dir, chart_index)
+            camera = _setup_camera(scene, frame)
+            view_layer = scene.view_layers[0]
+            aov = view_layer.aovs.add()
+            aov.name = AOV_NAME
+            aov.type = "COLOR"
+            compositor, render_layers, output = _make_compositor(scene, view_layer)
+            state["compositor"] = compositor
+
+            combined_path = os.path.join(
+                output_dir, f"chart_{chart_index:03d}_combined.exr"
+            )
+            mask_path = os.path.join(
+                output_dir, f"chart_{chart_index:03d}_aov.exr"
+            )
+            combined = _render_pass(
+                scene, compositor, output, render_layers.outputs["Image"],
+                combined_path, f"QSS Eevee Chart {chart_index:03d} Combined",
+            )
+            mask_socket = render_layers.outputs.get(AOV_NAME)
+            if mask_socket is None:
+                available = ", ".join(socket.name for socket in render_layers.outputs)
+                raise RuntimeError(
+                    f"Render Layers node has no {AOV_NAME!r} output. "
+                    f"Available sockets: {available}"
+                )
+            mask = _render_pass(
+                scene, compositor, output, mask_socket,
+                mask_path, f"QSS Eevee Chart {chart_index:03d} AOV",
+            )
+            loaded_images.extend((combined, mask))
+
+            expected = int(chart["width"]) * int(chart["height"])
+            tagged = missing = nonfinite = out_of_bounds = 0
+            combined_luminances = []
+            for sy in range(int(chart["height"])):
+                for sx in range(int(chart["width"])):
+                    pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                    if (
+                        abs(pixel_x - round(pixel_x)) > 0.05
+                        or abs(pixel_y - round(pixel_y)) > 0.05
+                    ):
+                        raise RuntimeError(
+                            "Projected luxel centre is not aligned to a capture pixel "
+                            f"(chart={chart_index}, sx={sx}, sy={sy}, "
+                            f"pixel=({pixel_x:.4f}, {pixel_y:.4f}))."
+                        )
+                    mask_rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
+                    combined_rgb = _sample_image_rgb(combined, pixel_x, pixel_y)
+                    if mask_rgb is None or combined_rgb is None:
+                        out_of_bounds += 1
+                        missing += 1
+                        continue
+                    if not all(math.isfinite(value) for value in (*mask_rgb, *combined_rgb)):
+                        nonfinite += 1
+                        continue
+                    if mask_rgb[0] >= 0.5:
+                        tagged += 1
+                        combined_luminances.append(
+                            0.2126 * combined_rgb[0]
+                            + 0.7152 * combined_rgb[1]
+                            + 0.0722 * combined_rgb[2]
+                        )
+                    else:
+                        missing += 1
+
+            combined_stats = _image_statistics(combined)
+            mask_stats = _image_statistics(mask)
+            elapsed = time.perf_counter() - chart_start
+            total_samples += expected
+            total_tagged += tagged
+            total_missing += missing
+            total_nonfinite += nonfinite + combined_stats["nonfinite_rgb_values"] + mask_stats["nonfinite_rgb_values"]
+            reports.extend((
+                f"Chart {chart_index}: model={chart['model_id']} atlas=({chart['atlas_x']},{chart['atlas_y']})",
+                f"  Faces: {len(chart['face_ids'])}; face IDs: {chart['face_ids'][:24]}",
+                f"  Chart grid: {chart['width']} x {chart['height']} = {expected} luxels",
+                f"  Capture raster: {mask.size[0]} x {mask.size[1]}",
+                f"  Camera scale: {frame['orthographic_width']:.6g} x {frame['orthographic_height']:.6g} Blender units",
+                f"  Sample centres tagged: {tagged}/{expected}",
+                f"  Missing/occluded/outside samples: {missing}",
+                f"  Out-of-bounds samples: {out_of_bounds}",
+                f"  Non-finite sample values: {nonfinite}",
+                f"  Combined RGB min/mean/max: {combined_stats['min_rgb']:.6g} / {combined_stats['mean_rgb']:.6g} / {combined_stats['max_rgb']:.6g}",
+                f"  AOV RGB min/mean/max: {mask_stats['min_rgb']:.6g} / {mask_stats['mean_rgb']:.6g} / {mask_stats['max_rgb']:.6g}",
+                f"  Tagged-sample luminance mean: {sum(combined_luminances) / max(1, len(combined_luminances)):.6g}",
+                f"  Capture time (two renders): {elapsed:.4f} seconds",
+                f"  Combined EXR: {combined_path}",
+                f"  AOV EXR: {mask_path}",
+                "",
+            ))
+        finally:
+            cleanup_capture_scene(state)
+
+    total_elapsed = time.perf_counter() - start_total
+    reports.extend((
+        "SUMMARY",
+        f"Total expected chart luxels: {total_samples}",
+        f"Total receiver-tagged sample centres: {total_tagged}",
+        f"Total missing/occluded/outside sample centres: {total_missing}",
+        f"Total non-finite RGB values: {total_nonfinite}",
+        f"Total capture time: {total_elapsed:.4f} seconds",
+        "IMPORTANT: This probe does not write or modify the SLOPGATE lightmap atlas.",
+        "Missing sample centres are reported, never silently filled with black.",
+    ))
+    report_text = "\n".join(reports)
+    _set_report_text(report_text)
+    return {
+        "report": report_text,
+        "output_dir": output_dir,
+        "images": loaded_images,
+        "total_samples": total_samples,
+        "total_tagged": total_tagged,
+        "total_missing": total_missing,
+        "total_nonfinite": total_nonfinite,
+        "duration": total_elapsed,
+    }
