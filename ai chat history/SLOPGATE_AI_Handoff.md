@@ -2500,3 +2500,67 @@ Checked the current experiment source at head `8c7588b91d78c4e824db342dd4a17f6fd
 Therefore the exact reported exception cannot be raised by the latest committed file. The likely explanation is that Blender ran an older in-memory Text datablock or an older local copy. Do not make another source change based on this duplicate report until the loaded script is verified.
 
 Next action: user must download the commit-pinned latest script, close/remove the old Text Editor datablock (the X beside its text name), reopen the newly downloaded file, and verify in the Text Editor that `def build_compositor` and `def capture_image_file` exist while `def snapshot_render_passes` does not. Then run that newly opened text. No runtime conclusion about AOV support can be made until the new source has actually executed.
+
+
+## Eevee Stage 1 — user runtime PASS (2026-11-30)
+
+The user ran the compositor-based face AOV probe in **Blender 5.3.0**, engine `BLENDER_EEVEE`. This is the first successful runtime validation of the target-face isolation technique.
+
+### Exact user-reported result
+
+```
+RESULT: MASK, BEAUTY, AND SHADOW CHECKS PASSED
+Blender: 5.3.0
+Engine: BLENDER_EEVEE
+Resolution: 256 x 256
+Geometry: one mesh; 1 receiver polygon + 6 blocker polygons
+Baseline render: 0.3516 seconds
+Combined + AOV instrumentation render: 0.0904 seconds
+AOV-only compositor render: 0.0992 seconds
+AOV: QSS_TargetFace (Color via Render Layers compositor output)
+Receiver-tagged pixels: 63232
+Non-target visible pixels: 2304
+AOV min / mean / max: 0.0000 / 0.9648 / 1.0000
+Antialiased AOV edge pixels: 384
+Combined max abs delta: 0.00000000
+Combined mean abs delta: 0.00000000
+Shadowed receiver samples vs receiver-only: 13407 (21.2%)
+Median receiver shadow attenuation: 0.0%
+```
+
+All four checks passed:
+- AOV pass exists and contains receiver pixels.
+- Non-target geometry remains visible in Combined.
+- Combined lighting is unchanged by AOV nodes (both measured deltas exactly zero).
+- Blocker shadows remain on AOV-tagged receiver pixels.
+
+The pixel counts sum to 65,536, matching the 256×256 image. 63,232 pixels were receiver-tagged; 2,304 were visible non-target pixels. The AOV had 384 antialiased edge pixels. The 21.2% shadowed-sample ratio is measured against the receiver-only reference. The reported median attenuation of 0.0% is across receiver samples, so it likely reflects that unshadowed samples are the majority; do not describe it as a 0% median among shadowed-only samples.
+
+The user also noted that camera-occluded receiver texels are not reconstructed by this mask. This is expected for a camera projection and must be solved by chart-aware camera placement / visibility strategy rather than silently accepting missing luxels.
+
+### Runtime conclusion
+
+**Stage 1 PASS:** Blender 5.3 Eevee can write/read a per-face Color Shader AOV through the compositor while retaining the combined beauty image and blocker shadows. This validates the core isolation primitive on a synthetic single-mesh scene.
+
+**Not yet validated:** world-chart projection, full coverage of chart luxel centres, real imported BSP geometry, multiple charts, inline brush models, nodraw/blocklight policy, atlas writes, gutters, RGB linear values, Cycles quality parity, or BSP export. This does not yet justify integrating an Eevee production baker.
+
+### CI for the exact probe commit
+
+Commit `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c` has GitHub Actions run [46527934579](https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46527934579), conclusion **success**:
+- Python compilation passed.
+- Standalone test suite passed (CI step completed; test count not independently confirmed in the job summary).
+- Add-on package assembly passed.
+- Blender-ready artifact uploaded: ID `15430926202`, `Quake-Surface-Studio-v0.21.28-Blender-Install`, 338,653 bytes, digest `sha256:8c1eab66dcb9606f7601775ff9810920e9789987ead59edf1cd107b491e47614`, expires 2027-02-28.
+- Artifact is from the experimental branch and retains add-on version 0.21.28; it is not a new release. ZIP was not downloaded and independently verified in this session.
+
+### Stage 2 — next work
+
+Proceed with a **separate chart-projection capture spike**, not a production baker:
+1. Use the existing SLOPGATE world-chart basis (`axis_s`, `axis_t`, `s_min`, `t_min`, width/height) and the existing chart pixel-centre conventions. Do not invent a second coordinate convention.
+2. Place an orthographic camera normal to the chart plane, orient its image axes to the chart basis, and size its frustum to the exact world-space chart bounds plus controlled guard pixels.
+3. Render the chart with the existing all-geometry scene. Use the receiver-face AOV to isolate receiver samples while retaining all other faces as occluders.
+4. Explicitly test grazing-angle/self-occlusion, adjacent coplanar faces, thin geometry, and chart edges. Camera-occluded valid luxel centres must be detected, not silently filled with black.
+5. Produce a disposable linear float capture and coverage mask only. Do not write to the real atlas or touch Cycles.
+6. Validate pixel-centre mapping against known world positions and compare a synthetic planar chart to expected positions before integrating atlas packing/gutter dilation.
+
+Stage 2 acceptance: every valid chart luxel centre maps to the correct capture pixel within a defined subpixel tolerance; AOV excludes non-target faces; all other scene geometry still casts shadows; no chart texels are lost due to camera clipping or orientation; linear RGB readback is preserved. Multi-view recovery for camera-occluded texels is a separate design decision if a single chart-normal view cannot cover them.
