@@ -22750,3 +22750,36 @@ Assistant fetched the current file at experimental head `8c7588b91d78c4e824db342
 - the compositor route `build_compositor()` and ordinary image-file reader `capture_image_file()` are present.
 
 Thus this exact exception cannot originate from the latest committed file. Likely cause is that Blender executed an older Text Editor datablock or a stale local copy. The user should close the old text datablock and reopen the commit-pinned latest script before rerunning. Do not conclude anything about Eevee AOV support based on this repeated stale-code error.
+
+
+---
+
+## SLOPGATE project session — 2026-11-30: Eevee face AOV probe passed
+
+The user ran the latest compositor-based `manual_eevee_face_aov_probe.py` in Blender 5.3.0 / `BLENDER_EEVEE` and reported:
+
+```
+RESULT: MASK, BEAUTY, AND SHADOW CHECKS PASSED
+Resolution: 256 x 256
+Geometry: one mesh; 1 receiver polygon + 6 blocker polygons
+Baseline render: 0.3516 seconds
+Combined + AOV instrumentation render: 0.0904 seconds
+AOV-only compositor render: 0.0992 seconds
+AOV: QSS_TargetFace (Color via Render Layers compositor output)
+Receiver-tagged pixels: 63232
+Non-target visible pixels: 2304
+AOV min / mean / max: 0.0000 / 0.9648 / 1.0000
+Antialiased AOV edge pixels: 384
+Combined max abs delta: 0.00000000
+Combined mean abs delta: 0.00000000
+Shadowed receiver samples vs receiver-only: 13407 (21.2%)
+Median receiver shadow attenuation: 0.0%
+```
+
+All acceptance checks passed: AOV exists and marks receiver pixels; non-target geometry remains visible in Combined; AOV instrumentation changes Combined by exactly zero; blocker shadows remain on AOV-tagged receiver pixels. Camera-occluded receiver texels are not reconstructed by the mask.
+
+**Conclusion:** Stage 1 passes in Blender 5.3.0 on the synthetic one-mesh / receiver-plus-blockers scene. This validates per-face AOV isolation while preserving beauty rendering and shadow casters. It does not yet validate chart projection, complete luxel coverage, imported BSP geometry, policy handling, atlas integration, Cycles comparison, or export.
+
+CI for exact probe commit `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c`: run `46527934579` succeeded; compilation, standalone tests, package assembly and upload passed. Artifact ID `15430926202`, 0.21.28-labeled experimental installer, 338,653 bytes, digest `8c1eab66dcb9606f7601775ff9810920e9789987ead59edf1cd107b491e47614`. The artifact was not independently downloaded/integrity checked.
+
+Next: isolated Stage 2 chart-projection spike. Reuse SLOPGATE's existing world-chart basis and pixel-centre math; render an orthographic view normal to the chart plane with camera axes aligned to chart `axis_s/axis_t`; keep all scene geometry as shadow casters and use the receiver AOV for isolation; write only to disposable linear float images; test exact luxel-centre mapping, chart coverage, edge guard pixels, self-occlusion and thin geometry. Do not integrate atlas writes or alter production Cycles until Stage 2 passes. Multi-view recovery for camera-occluded texels remains an open design question.
