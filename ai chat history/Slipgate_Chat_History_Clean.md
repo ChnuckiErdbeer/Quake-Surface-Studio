@@ -22690,3 +22690,12 @@ See Blender system console for the traceback.
 ### Status and next user action
 
 The render-context fix is source-committed, not Blender-runtime-tested. Stage 1 remains blocked pending the user's rerun of the latest script. If it completes, inspect all report checks and both generated images before deciding whether Shader AOVs can isolate target faces while retaining blocker shadows. No production add-on or Cycles behavior changed; no new installable production build is implied by this script-only experiment.
+
+
+### Assistant follow-up — CI result for the 2026-11-30 AOV probe correction
+
+After the documentation update, the experiment head's GitHub Actions run completed:
+- Run `46517101639` succeeded.
+- Python compilation passed and **330 standalone tests passed**.
+- Package assembly verified the `quake_surface_studio/__init__.py` package root and uploaded artifact `15426301848` (0.21.28 label; 337,680 bytes; GitHub digest `9e1cb7a646eb93e31c8dbca93549caf73b92a84c3ce098242772d0ed8fde640e`).
+- This is not a Blender runtime test; the latest manual AOV script still requires the user's rerun. Artifact ZIP was not independently downloaded/integrity-checked and is not being presented as a new release build.
