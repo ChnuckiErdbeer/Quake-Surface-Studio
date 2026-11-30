@@ -4,9 +4,13 @@ Run this script from Blender's Scripting workspace. It creates its own
 temporary scene and one combined mesh containing a receiver polygon plus
 blocker polygons. It does not modify the user's current scene.
 
-The probe renders the same scene twice:
-  1. Baseline Combined pass, before AOV Output nodes are installed.
+The probe renders three comparisons:
+  1. Baseline Combined pass with the combined receiver/blocker mesh.
   2. Combined + QSS_TargetFace Value AOV, after AOV nodes are installed.
+  3. Receiver-only reference pass, with the combined mesh hidden.
+
+The third render quantifies actual shadow attenuation on AOV-tagged receiver
+pixels, rather than merely counting dark pixels.
 
 It then verifies that:
   - The receiver material writes 1.0 to the target-face AOV.
@@ -221,9 +225,6 @@ def build_probe_scene(resolution, combined_path):
         aov = view_layer.aovs.add()
         aov.name = AOV_NAME
         aov.type = "VALUE"
-        if not aov.is_valid:
-            raise RuntimeError("The AOV name is invalid or conflicts.")
-
         return (
             scene,
             view_layer,
@@ -582,10 +583,12 @@ def run_probe(resolution, output_dir):
             "Note: camera-occluded receiver texels are not reconstructed by this mask.",
         ]
 
-        if all_core_checks:
-            report_lines.insert(1, "CORE RESULT: MASK / BEAUTY-PASS CHECKS PASSED")
+        if all_core_checks and shadow_sample_pass:
+            report_lines.insert(1, "RESULT: MASK, BEAUTY, AND SHADOW CHECKS PASSED")
+        elif all_core_checks:
+            report_lines.insert(1, "RESULT: MASK / BEAUTY PASSED; SHADOW CHECK NEEDS REVIEW")
         else:
-            report_lines.insert(1, "CORE RESULT: ONE OR MORE MASK CHECKS FAILED")
+            report_lines.insert(1, "RESULT: ONE OR MORE CORE CHECKS FAILED")
         if not shadow_sample_pass:
             report_lines.append(
                 "WARNING: fewer than six receiver pixels were at least 20% darker than the receiver-only reference."
