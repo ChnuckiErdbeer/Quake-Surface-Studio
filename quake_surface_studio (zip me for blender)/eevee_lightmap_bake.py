@@ -51,6 +51,15 @@ def _active_map_objects(obj):
 def collect_world_charts(obj):
     """Group receiver polygons by their persisted SLOPGATE world-chart metadata."""
     mesh = obj.data
+    source_path = str(obj.get("qss_source_path", "") or "")
+    if not source_path or not os.path.isfile(bpy.path.abspath(source_path)):
+        raise RuntimeError(
+            "The original BSP source path is unavailable. Re-link the source BSP "
+            "in SLOPGATE before capturing chart lightmaps."
+        )
+    parsed = bsp.BSP29.from_file(bpy.path.abspath(source_path))
+    source_faces = parsed.faces()
+    source_planes = parsed.planes()
     names = (
         "qss_bsp_face_id",
         "qss_bsp_model_id",
@@ -92,9 +101,20 @@ def collect_world_charts(obj):
             float(value)
             for value in attributes["qss_lm_chart_axis_t"].data[polygon_index].vector
         )
+        face_id = int(attributes["qss_bsp_face_id"].data[polygon_index].value)
+        if face_id < 0 or face_id >= len(source_faces):
+            raise RuntimeError(f"Mesh face references invalid BSP face ID {face_id}.")
+        source_face = source_faces[face_id]
+        plane_id = int(source_face[0])
+        if plane_id < 0 or plane_id >= len(source_planes):
+            raise RuntimeError(f"BSP face {face_id} references invalid plane {plane_id}.")
+        plane = source_planes[plane_id]
+        plane_sign = -1.0 if int(source_face[1]) else 1.0
         chart = {
             "axis_s": axis_s,
             "axis_t": axis_t,
+            "normal": tuple(float(plane[i]) * plane_sign for i in range(3)),
+            "distance": float(plane[3]) * plane_sign,
             "s_min": float(attributes["qss_lm_chart_s_min"].data[polygon_index].value),
             "t_min": float(attributes["qss_lm_chart_t_min"].data[polygon_index].value),
             "width": int(attributes["qss_lm_chart_width"].data[polygon_index].value),
@@ -118,9 +138,17 @@ def collect_world_charts(obj):
             chart["height"],
         )
         record = grouped.setdefault(key, chart)
-        record["face_ids"].append(
-            int(attributes["qss_bsp_face_id"].data[polygon_index].value)
-        )
+        if (
+            sum(
+                (record["normal"][i] - chart["normal"][i]) ** 2
+                for i in range(3)
+            ) > 1e-8
+            or abs(record["distance"] - chart["distance"]) > 1e-4
+        ):
+            raise RuntimeError(
+                "A world-aligned chart contains faces with inconsistent BSP plane data."
+            )
+        record["face_ids"].append(face_id)
         record["polygon_indices"].append(polygon_index)
 
     charts = list(grouped.values())
@@ -170,13 +198,23 @@ def _world_point(obj, point, model_entity, unit_scale, flip_z):
 
 
 def _world_direction(obj, direction, model_entity, unit_scale, flip_z):
+    # Inline brush transforms include translation. Transform a direction by
+    # subtracting the transformed origin, preserving only the entity rotation.
     transformed = _transform_quake_point(direction, model_entity)
+    transformed_origin = _transform_quake_point((0.0, 0.0, 0.0), model_entity)
+    transformed = tuple(
+        transformed[index] - transformed_origin[index] for index in range(3)
+    )
     local = _quake_to_blender_local(transformed, unit_scale, flip_z)
     return obj.matrix_world.to_3x3() @ local
 
 
 def _world_normal(obj, normal, model_entity, flip_z):
     transformed = _transform_quake_point(normal, model_entity)
+    transformed_origin = _transform_quake_point((0.0, 0.0, 0.0), model_entity)
+    transformed = tuple(
+        transformed[index] - transformed_origin[index] for index in range(3)
+    )
     local = Vector(transformed)
     if flip_z:
         local.z = -local.z
