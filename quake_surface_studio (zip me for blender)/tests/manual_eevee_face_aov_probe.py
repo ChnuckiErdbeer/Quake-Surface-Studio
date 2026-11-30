@@ -615,7 +615,11 @@ def run_probe(resolution, output_dir):
 
     # Results stay inside Blender; do not change the active editor area.
     if report_lines:
-        report_text = bpy.data.texts.new(REPORT_NAME)
+        report_text = bpy.data.texts.get(REPORT_NAME)
+        if report_text is None:
+            report_text = bpy.data.texts.new(REPORT_NAME)
+        else:
+            report_text.clear()
         report_text.write("\n".join(report_lines))
         print("\n".join(report_lines))
 
