@@ -368,6 +368,38 @@ def compare_buffers(before, after):
     return max_delta, total_delta / len(before)
 
 
+def render_receiver_only_reference(scene, combined_obj, receiver_material):
+    """Render a receiver-only comparison while the combined mesh is hidden."""
+    mesh = bpy.data.meshes.new("QSS Receiver-Only Reference Mesh")
+    mesh.from_pydata(
+        [
+            (-4.0, -4.0, 0.0),
+            (4.0, -4.0, 0.0),
+            (4.0, 4.0, 0.0),
+            (-4.0, 4.0, 0.0),
+        ],
+        [],
+        [(0, 1, 2, 3)],
+    )
+    mesh.materials.append(receiver_material)
+    mesh.update()
+
+    obj = bpy.data.objects.new("QSS Receiver-Only Reference", mesh)
+    scene.collection.objects.link(obj)
+    previous_hide_render = combined_obj.hide_render
+
+    try:
+        combined_obj.hide_render = True
+        _, layer = render_scene(scene, write_still=False)
+        values, channels = read_pass(layer, "Combined")
+        return tuple(values), channels
+    finally:
+        combined_obj.hide_render = previous_hide_render
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+
+
 def run_probe(resolution, output_dir):
     combined_path = os.path.join(
         output_dir, os.path.basename(COMBINED_PATH)
@@ -454,17 +486,45 @@ def run_probe(resolution, output_dir):
             elif luminances[index] > 0.05:
                 non_target_visible_pixels += 1
 
-        target_luminances = [luminances[index] for index in target_pixels]
-        sorted_target_luminances = sorted(target_luminances)
-        target_p90 = percentile(sorted_target_luminances, 0.90)
-        shadow_threshold = target_p90 * 0.65
-        dark_target_pixels = sum(
-            value < shadow_threshold for value in target_luminances
+        # A true shadow-retention check: render the same receiver plane with
+        # the combined mesh hidden, then compare the AOV-tagged receiver pixels.
+        receiver_only_values, receiver_only_channels = (
+            render_receiver_only_reference(
+                scene, combined_obj, receiver_material
+            )
         )
+        if receiver_only_channels != combined_channels:
+            raise RuntimeError(
+                "Receiver-only Combined pass channel count changed."
+            )
+        if len(receiver_only_values) != len(combined_values):
+            raise RuntimeError(
+                "Receiver-only Combined pass size changed."
+            )
+        receiver_only_luminances = extract_luminances(
+            receiver_only_values, receiver_only_channels, pixel_count
+        )
+
+        shadowed_target_pixels = 0
+        relative_attenuations = []
+        for index in target_pixels:
+            reference_value = receiver_only_luminances[index]
+            combined_value = luminances[index]
+            if reference_value > 0.05:
+                attenuation = max(
+                    0.0,
+                    (reference_value - combined_value) / reference_value,
+                )
+                relative_attenuations.append(attenuation)
+                if attenuation >= 0.20:
+                    shadowed_target_pixels += 1
+
         shadow_fraction = (
-            dark_target_pixels / len(target_luminances)
-            if target_luminances else 0.0
+            shadowed_target_pixels / len(target_pixels)
+            if target_pixels else 0.0
         )
+        sorted_attenuations = sorted(relative_attenuations)
+        median_shadow_attenuation = percentile(sorted_attenuations, 0.50)
 
         aov_min = min(aov_values) if aov_values else 0.0
         aov_max = max(aov_values) if aov_values else 0.0
@@ -476,7 +536,7 @@ def run_probe(resolution, output_dir):
         combined_delta_pass = max_delta <= 1.0e-4
         receiver_tag_pass = len(target_pixels) > 100
         blocker_visible_pass = non_target_visible_pixels > 20
-        shadow_sample_pass = dark_target_pixels > 0
+        shadow_sample_pass = shadowed_target_pixels > 5
 
         image = load_result_image(combined_path, COMBINED_IMAGE_NAME)
         loaded_images.append(image)
@@ -492,12 +552,12 @@ def run_probe(resolution, output_dir):
              blocker_visible_pass),
             ("Combined lighting unchanged by AOV nodes",
              combined_delta_pass),
-            ("Dark receiver samples remain in the receiver mask",
+            ("Blocker shadows remain on AOV-tagged receiver pixels",
              shadow_sample_pass),
         ]
         all_core_checks = all(
             passed for label, passed in checks
-            if label != "Dark receiver samples remain in the receiver mask"
+            if label != "Blocker shadows remain on AOV-tagged receiver pixels"
         )
 
         report_lines = [
@@ -515,8 +575,8 @@ def run_probe(resolution, output_dir):
             f"Antialiased AOV edge pixels: {mask_edge_pixels}",
             f"Combined max abs delta: {max_delta:.8f}",
             f"Combined mean abs delta: {mean_delta:.8f}",
-            f"Low-luminance receiver samples: {dark_target_pixels} ({shadow_fraction:.1%})",
-            f"Receiver p90 luminance: {target_p90:.5f}",
+            f"Shadowed receiver samples vs receiver-only: {shadowed_target_pixels} ({shadow_fraction:.1%})",
+            f"Median receiver shadow attenuation: {median_shadow_attenuation:.1%}",
             f"Combined PNG: {combined_path}",
             f"AOV mask PNG: {mask_path}",
             "Note: camera-occluded receiver texels are not reconstructed by this mask.",
@@ -528,7 +588,7 @@ def run_probe(resolution, output_dir):
             report_lines.insert(1, "CORE RESULT: ONE OR MORE MASK CHECKS FAILED")
         if not shadow_sample_pass:
             report_lines.append(
-                "WARNING: no low-luminance target pixels found; shadow retention needs visual inspection."
+                "WARNING: fewer than six receiver pixels were at least 20% darker than the receiver-only reference."
             )
 
         report_lines.extend(
