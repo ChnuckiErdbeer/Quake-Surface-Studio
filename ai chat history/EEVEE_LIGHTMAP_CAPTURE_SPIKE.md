@@ -232,3 +232,42 @@ Proceed with a **separate chart-projection capture spike**, not a production bak
 6. Validate pixel-centre mapping against known world positions and compare a synthetic planar chart to expected positions before integrating atlas packing/gutter dilation.
 
 Stage 2 acceptance: every valid chart luxel centre maps to the correct capture pixel within a defined subpixel tolerance; AOV excludes non-target faces; all other scene geometry still casts shadows; no chart texels are lost due to camera clipping or orientation; linear RGB readback is preserved. Multi-view recovery for camera-occluded texels is a separate design decision if a single chart-normal view cannot cover them.
+
+
+## 2026-12-01 — direction approved: integrate Eevee bake; retire internal CPU solver
+
+The user clarified the intended renderer architecture:
+- ericw-tools is the authoritative Quake-compatible lighting implementation and remains an optional external path configured in SLOPGATE Settings.
+- The in-add-on Quake Direct CPU solver duplicates only part of ericw-tools and is not worth maintaining as a second approximation/partial implementation. The user authorizes removing this internal CPU solver.
+- Keep the external ericw-tools integration: configured tool directory, safe disposable-BSP relight, optional MAP -> qbsp -> vis -> light workflow, BSPX/DECOUPLED_LM support and diagnostics. Do not remove these.
+- Integrate Eevee as an in-Blender lightmap bake backend alongside the existing Cycles option. Preserve the existing Cycles backend, previews and user settings.
+- Eevee Stage 1 has passed in user-run Blender 5.3.0: per-face Color Shader AOV isolates a receiver; Combined output is unchanged exactly; non-target geometry remains visible and casts shadows.
+
+### Source inspection findings
+
+- Existing chart metadata on each mesh polygon includes `qss_lm_world_chart`, `qss_lm_chart_s_min`, `qss_lm_chart_t_min`, `qss_lm_chart_axis_s`, `qss_lm_chart_axis_t`, `qss_lm_chart_width`, `qss_lm_chart_height`, atlas x/y, sample width/height and BSP face ID.
+- Existing export and CPU solver already use `lightmap_export_utils.world_chart_pixel_coordinates()` for shared-chart atlas sample mapping. Reuse this exact convention; do not introduce a parallel atlas coordinate scheme.
+- Current common Bake Lightmap UI dispatches into a large Cycles-only implementation in `QSS_OT_bake_scene_lights.execute`; its transactional rollback, source validation, selected-face expansion, material surface-policy handling, active-map light isolation, statistics, gutters and final preview switch must be preserved/refactored rather than bypassed.
+- The CPU solver is implemented by `_qss_collect_direct_lights`, `_qss_source_bvh`, `_qss_run_ericw_direct_bake` and `QSS_OT_quake_direct_bake`, with settings `qss_quake_bake_shadows` and `qss_quake_bake_gate`. Do not remove external ericw-tools settings/operators.
+- Main lighting panel currently offers Original / Eevee / Cycles / Baked preview modes; Eevee preview is not a bake backend yet. Current Bake Lightmap text explicitly says Eevee preview uses Cycles backend.
+
+### Implementation sequence on `feature/eevee-chart-lightmap-bake`
+
+1. **Stage 2a — deterministic chart projection primitive.** Reuse world-chart basis and current atlas pixel-centre helpers. Implement pure math helpers and tests for chart-to-camera pixel mapping, transformed chart basis, pixel centres, image row orientation and chart bounds/guard pixels.
+2. **Stage 2b — Blender capture harness.** For each chart, configure an orthographic camera aligned to chart `axis_s/axis_t`; keep the complete active map mesh visible as occluders; assign per-face AOV tags by temporary material variants without modifying saved user materials; route Combined and AOV through compositor to linear float image outputs. Verify full luxel-centre coverage, AOV membership, unchanged beauty pass, shadows, chart edges and camera-occlusion holes. No atlas write yet.
+3. **Stage 2c — atlas staging.** Sample only validated chart luxel centres into a disposable float atlas, use the existing atlas layout and gutter dilation, preserve unbaked/untargeted pixels in partial bakes, validate all sample values are finite and covered, then transactionally commit to the current atlas with the existing image undo journal.
+4. **Stage 2d — common bake backend selector.** Add a user-visible bake engine selector (Cycles / Eevee) to the existing Bake Lightmap controls. Keep the existing operator and workflow; route to backend functions behind common selection, rollback, diagnostics and preview switching. Existing Cycles remains the default until user runtime comparison approves a change.
+5. **Stage 2e — remove internal CPU Quake Direct solver.** Remove its button, operator, implementation-only settings and obsolete CPU-solver diagnostics/tests only after checking all references. Retain external ericw-tools Settings, relight/compile actions, DECOUPLED_LM and diagnostics. Update README and handoff. No global removal of ericw naming.
+6. **Stage 2f — compare and accept.** Same map, same lights, atlas density and color-management settings. Compare Eevee vs Cycles for render time, luxel coverage, RGB range, shadow edges, spotlights, inline brush models, nodraw/blocklight and partial bakes. User must run Blender 5.3; automated tests alone cannot establish render parity.
+
+### Hard constraints
+
+- Keep Eevee capture opt-in while experimental. Do not silently switch default backend.
+- Preserve all existing Cycles behavior and preview mode.
+- Do not use Reflection Cubes or Irradiance Volumes as substitutes for UV luxel capture.
+- Preserve Quake RGB linear data; explicitly configure Standard/Non-Color or equivalent linear readback and avoid display-transformed PNG sampling. Prefer float EXR or in-memory linear compositor buffers.
+- Camera-occluded valid luxels must be counted and treated as incomplete; never write black as if it were valid lighting. Evaluate additional camera directions only after Stage 2b quantifies the problem.
+- Retain all active-map light filtering, all geometry shadow casting, surface policy, inline model shadow semantics, source radius/spot settings and current export pipeline.
+- The branch is an isolated feature branch based on the successful AOV experiment; do not merge until CI and user runtime validation pass.
+
+**Status at this entry:** plan and source architecture inspected; no production implementation commits yet.
