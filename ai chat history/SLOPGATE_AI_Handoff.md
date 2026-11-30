@@ -2447,3 +2447,38 @@ After the first handoff update, GitHub Actions completed for experiment head `1c
 - CI uploaded package artifact `15426301848` (`Quake-Surface-Studio-v0.21.28-Blender-Install`), 337,680 bytes, GitHub-reported digest `sha256:9e1cb7a646eb93e31c8dbca93549caf73b92a84c3ce098242772d0ed8fde640e`, expires 2027-02-28.
 
 This is the branch's normal 0.21.28 package artifact and includes the experiment test files; it is **not a new SLOPGATE version or a production Eevee baker**. The ZIP was not downloaded and independently integrity-checked in this session. CI does not execute Blender 5.3, so the render-context correction remains pending user runtime verification.
+
+
+## Eevee AOV probe — second user failure and compositor redesign (2026-11-30 late)
+
+The user reran the Stage 1 probe after the scene-context fix and received:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+```
+
+This shows the scene-context switch did take effect, but the code still assumed `bpy.data.images["Render Result"].layers` exposed internal RenderResult pass layers. That assumption is invalid for this access path; no AOV mask or shadow measurement was produced. Do not interpret the result as an Eevee Shader AOV limitation.
+
+### Revised probe implementation
+
+- Replaced direct Render Result layer/pass access with a Blender 5.x compositor node group assigned to `scene.compositing_node_group`.
+- The compositor Render Layers node exposes the Combined image and custom AOV output; a Group Output node routes one selected pass to the render output.
+- Changed the probe AOV from VALUE to COLOR so it can be routed through the compositor's image output as a grayscale mask.
+- The script now performs separate file renders for baseline Combined, instrumented Combined, AOV mask, and receiver-only reference; it reloads those image files and samples ordinary image pixel buffers.
+- Uses unique known output paths and removes stale files before running.
+- The previous temporary-scene activation/restoration remains in place.
+
+Relevant Blender 5.0+ compositor API migration: the scene compositor is a standalone node group assigned to `scene.compositing_node_group`; a `CompositorNodeRLayers` and `NodeGroupOutput` are created explicitly, with a Color output socket on the group interface. See Blender's migration notes: https://developer.blender.org/docs/release_notes/5.0/migration/compositor_migration/
+
+**Source commits:** compositor rewrite `363c00304c20f465a7dcf5027b862e137309c63d`; final script touch-up `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a`.
+
+**Validation:** source inspection only. No Blender 5.3 runtime execution of the compositor rewrite has happened yet. No CI result has been confirmed for these latest commits. The prior CI run 46517101639 belongs to older commit `1cb1e8112f65234008eee8326d6024579ab11838` and does not validate this rewrite.
+
+### Immediate next action
+
+User should replace/reopen `manual_eevee_face_aov_probe.py` from the latest experiment branch head `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a` and run it in Blender 5.3.0. Read the `QSS Eevee Face AOV Report` Text datablock and inspect the four generated PNGs: baseline Combined, instrumented Combined, AOV mask, receiver-only reference. If it errors, provide the new exact error and console traceback.
+
+Do not proceed to atlas integration until Stage 1 produces a valid mask, confirms Combined-pass stability, and measures blocker shadow retention. Production Cycles and the production bake workflow remain unchanged.
