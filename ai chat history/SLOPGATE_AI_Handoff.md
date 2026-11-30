@@ -2435,3 +2435,15 @@ Only after a successful complete report should we evaluate:
 4. Blocker shadows remain measurable on receiver pixels selected by the AOV.
 
 Keep the spike isolated. Do not merge it into the production branch, add an Eevee bake UI, replace Cycles, or proceed to atlas integration until Stage 1 passes in the user's Blender runtime and the mask/shadow limitations are understood.
+
+
+### CI follow-up — 2026-11-30
+
+After the first handoff update, GitHub Actions completed for experiment head `1cb1e8112f65234008eee8326d6024579ab11838`:
+- Workflow run [46517101639](https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46517101639): **success**.
+- Python compilation passed.
+- **330 standalone tests passed**.
+- Add-on package assembly passed, including the workflow check for `dist/quake_surface_studio/__init__.py`.
+- CI uploaded package artifact `15426301848` (`Quake-Surface-Studio-v0.21.28-Blender-Install`), 337,680 bytes, GitHub-reported digest `sha256:9e1cb7a646eb93e31c8dbca93549caf73b92a84c3ce098242772d0ed8fde640e`, expires 2027-02-28.
+
+This is the branch's normal 0.21.28 package artifact and includes the experiment test files; it is **not a new SLOPGATE version or a production Eevee baker**. The ZIP was not downloaded and independently integrity-checked in this session. CI does not execute Blender 5.3, so the render-context correction remains pending user runtime verification.
