@@ -152,3 +152,19 @@ Source commits: `363c00304c20f465a7dcf5027b862e137309c63d` and `ece21e2118f0941f
 **Validation status:** source-inspected only. No Blender 5.3 runtime test has been performed for this compositor implementation. The last confirmed CI run is for an earlier commit and does not validate this code.
 
 Next action: user reruns the latest script at `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a` and supplies the full report and four generated PNGs. Stage 1 remains unverified; do not start atlas integration or touch production Cycles.
+
+
+## 2026-11-30 — repeated legacy exception after compositor rewrite
+
+The user reported the same earlier exception again:
+
+```
+RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+```
+
+Fetched the current probe at experiment head `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c` and verified that:
+- This literal error text is no longer present.
+- `snapshot_render_passes()` has been removed.
+- The current source uses `build_compositor()` and `capture_image_file()` instead.
+
+The exact reported error therefore cannot be emitted by the current committed script. Most likely Blender is running a stale on-disk copy or an old in-memory Text datablock. Before changing source again, have the user close the current old text datablock and reopen the commit-pinned latest script, confirming that the two compositor/image functions are present and `snapshot_render_passes` is absent. AOV feasibility remains untested by this rerun.
