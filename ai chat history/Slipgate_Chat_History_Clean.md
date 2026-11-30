@@ -22730,3 +22730,23 @@ This confirms that the active-scene context fix alone was insufficient. The code
 The compositor rewrite is source-inspected but has not been run in Blender 5.3.0. No new CI result is confirmed for these commits. The earlier CI run `46517101639` tested an older commit and must not be used as evidence for this rewrite.
 
 User should rerun the latest script from `experiment/eevee-lightmap-capture-spike` at `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a`, then provide the full report and generated baseline Combined, instrumented Combined, AOV mask, and receiver-only PNGs. Stage 1 remains unverified. No production code or Cycles behavior changed.
+
+
+### User rerun — same legacy Render Result exception (2026-11-30)
+
+The user supplied the same error again:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+See Blender system console for the traceback.
+```
+
+Assistant fetched the current file at experimental head `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c` and checked:
+- the exact reported exception text is absent;
+- `snapshot_render_passes()` is absent;
+- the compositor route `build_compositor()` and ordinary image-file reader `capture_image_file()` are present.
+
+Thus this exact exception cannot originate from the latest committed file. Likely cause is that Blender executed an older Text Editor datablock or a stale local copy. The user should close the old text datablock and reopen the commit-pinned latest script before rerunning. Do not conclude anything about Eevee AOV support based on this repeated stale-code error.
