@@ -113,7 +113,7 @@ The failure occurred in `render_scene()` before any AOV, beauty-pass or shadow-r
 
 Commit `93a1a9d375adecd0f013c5a6155d06f257644f10` changes `render_scene()` to temporarily set the current window's scene to the probe scene, render under a scene/view-layer context override, immediately copy all pass buffers/channel counts and dimensions into Python tuples, and restore the user's previous scene in a `finally` block. Baseline, AOV and receiver-only comparisons now consume those snapshots.
 
-**Validation status:** source change committed; no Blender 5.3 runtime rerun or CI result is recorded yet. Stage 1 remains unverified. Next action is to rerun this latest file in Blender 5.3.0 and inspect the full `QSS Eevee Face AOV Report`, Combined PNG and AOV mask PNG. If the readback succeeds, assess the three acceptance criteria above before continuing to chart/atlas work.
+**Validation status at initial handoff:** source change committed but the Blender 5.3 runtime rerun was still pending. The subsequent CI result is recorded below. Stage 1 remains unverified. Next action is to rerun this latest file in Blender 5.3.0 and inspect the full `QSS Eevee Face AOV Report`, Combined PNG and AOV mask PNG. If the readback succeeds, assess the three acceptance criteria above before continuing to chart/atlas work.
 
 
 ### CI result for the harness correction
