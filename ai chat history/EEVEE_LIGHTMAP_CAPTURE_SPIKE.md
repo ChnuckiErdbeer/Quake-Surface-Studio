@@ -12,16 +12,16 @@ Eevee irradiance volumes are not UV lightmap atlases. This spike tests a differe
 
 ## Stage 0: renderer/camera feasibility
 
-### Run from Blender's UI (recommended)
+### Run from Blender's UI
 
 1. Check out the `experiment/eevee-lightmap-capture-spike` branch, or obtain `manual_eevee_lightmap_probe.py` from that branch.
 2. In Blender 5.3, open the **Scripting** workspace.
 3. In the Text Editor, choose **Open** and select `manual_eevee_lightmap_probe.py`.
 4. Press **Run Script**.
 
-The probe creates a separate temporary scene, renders it with Eevee Next, checks the rendered pixels, loads the PNG into Blender, then removes only the temporary scene and its datablocks. Your current scene, objects, lights, and render settings are left unchanged. When launched from the Text Editor or Python Console, the editor area switches to an Image Editor showing the result.
+The probe creates a separate temporary scene, renders it with the Eevee engine identifier available in that Blender build, checks the rendered pixels, loads the PNG into Blender, then removes only the temporary scene and its datablocks. Your current scene, objects, lights, render settings, and editor area are left unchanged.
 
-The default output is `qss_eevee_probe.png` in Blender's temporary directory. The system console / Blender console prints a line beginning with `QSS_EEVEE_PROBE` containing Blender version, render duration, sampled-pixel statistics, and output path.
+The results popup reports Blender version, detected engine, resolution, render duration, sampled-pixel statistics, and output path. A Text datablock named `QSS Eevee Probe Report` stores the complete report. The PNG is loaded as `QSS Eevee Probe Result`; to inspect it later, switch an area to Image Editor and choose that image. The optional `QSS_EEVEE_PROBE` print line remains available in Blender's system console.
 
 ### Optional: run in background mode
 
@@ -29,11 +29,19 @@ The default output is `qss_eevee_probe.png` in Blender's temporary directory. Th
 blender --background --python tests/manual_eevee_lightmap_probe.py -- --output /tmp/qss_eevee_probe.png
 ```
 
-This creates a lit receiver plane, an occluding cube, an orthographic camera aligned to the receiver plane, and renders with Eevee Next.
+The user ran this probe successfully in Blender 5.3.0 with Eevee (`BLENDER_EEVEE`) at 256x256. Reported render time was 0.4316 seconds; 7,878 of 8,192 sampled pixels were lit and pixel readback was non-empty. The rendered image showed the blocker and its shadow on the receiver plane.
 
-This verifies the Blender 5.3 Eevee render API, orthographic chart projection, pixel readback, and shadow rendering. It does **not** yet prove per-face isolation or match Cycles output.
+This verifies basic Eevee scene rendering, orthographic projection, shadow rendering, and pixel readback. It does **not** prove per-face isolation or match Cycles output.
 
-### Stage 1 manual per-face AOV probe
+## Stage 1: per-face isolation candidate
+
+### Technical constraint
+
+A chart render must include the target face's illumination while excluding unrelated camera-visible surfaces, without removing those surfaces as shadow casters. The imported BSP is a single combined mesh, so object-level visibility is insufficient.
+
+The Blender 5.3 Passes manual labels Object Index and Material Index passes as **Cycles only**. Do not base an Eevee implementation on those built-in index passes. Shader AOVs are the current candidate: the 5.3 manual documents custom Shader AOV passes and AOV Output nodes, and the 5.3 Python API exposes ViewLayer AOV definitions. This is documented support, but the per-polygon material-tag workflow still needs a Blender runtime test.
+
+### Run the manual AOV probe
 
 Run `quake_surface_studio (zip me for blender)/tests/manual_eevee_face_aov_probe.py` from Blender's Text Editor in the Scripting workspace.
 
@@ -46,33 +54,17 @@ It performs three renders:
 
 The report is saved in a Text datablock named `QSS Eevee Face AOV Report`. Two PNGs are also written to Blender's temporary directory: `qss_eevee_face_aov_combined.png` and `qss_eevee_face_aov_mask.png`. The latter should be white on visible receiver polygons and black on visible blocker polygons.
 
-This tests material-slot/per-polygon AOV tagging on a combined mesh, non-target visibility, instrumentation neutrality, and whether blocker shadows remain on target-tagged pixels. It does not reconstruct receiver samples hidden from the chart camera, nor does it test real BSP geometry, source light settings, nodraw/blocklight filtering, atlas integration, or BSP export. Blender GUI/runtime validation remains dependent on running this script in Blender 5.3.
+The report checks that the AOV exists and tags receiver pixels, non-target geometry remains visible in Combined, adding AOV nodes leaves Combined unchanged, and the blocker causes measurable attenuation on receiver pixels selected by the AOV mask.
 
-## Stage 1: target-face isolation (blocking question)
+### Acceptance criteria
 
-A chart render must include the target face's illumination while excluding unrelated camera-visible surfaces, without removing those surfaces as shadow casters. The imported BSP is a single combined mesh, so object-level visibility is insufficient.
+1. A clean target-face mask on a combined mesh, excluding visible blocker faces.
+2. Unchanged Combined lighting after adding AOV instrumentation.
+3. Preserved shadows from non-target geometry onto AOV-tagged receiver pixels.
 
-Stage 0 was run by the user in Blender 5.3.0. Eevee rendered the 256x256 test scene in about 0.43 seconds and returned non-empty image pixels. This confirms basic scene rendering, orthographic projection and pixel readback. The top-down camera also sees the blocker itself, so this is not yet a receiver-only shadow result and does not validate target-face isolation.
-
-### Blender 5.3 pass constraints
-
-The Blender 5.3 Passes manual labels both Object Index and Material Index passes as **Cycles only**. Do not base an Eevee implementation on those built-in index passes.
-
-Shader AOVs are the current candidate to test. The 5.3 manual documents AOV Output nodes and custom AOV passes, and the 5.3 Python API exposes ViewLayer AOV definitions. This is not yet runtime-verified for this probe.
-
-Prototype candidate:
-1. Keep all original BSP geometry present in the render scene so non-target surfaces remain shadow casters.
-2. Use temporary mesh/material copies for the experiment; do not mutate the source imported mesh or its production materials.
-3. For target receiver polygons, assign temporary material variants that preserve their existing shader graph but write a reserved scalar Shader AOV tag (for example 1.0).
-4. Enable and read that AOV in Eevee 5.3. Pixels tagged as the target receiver are the only pixels eligible for chart sampling; other visible BSP faces must not be sampled into the target chart.
-5. Compare the Combined render before/after adding the AOV variants to confirm the mask instrumentation does not alter visible lighting.
-6. Verify that other polygons still cast shadows onto target polygons even though only target polygons write the receiver AOV.
-
-The key acceptance criteria are: a clean target-face mask on a combined mesh; unchanged Combined lighting; and preserved cast shadows from all non-target geometry. Do not assume Cycles-only ray visibility controls work in Eevee.
+This probe is still synthetic. It does not reconstruct receiver samples hidden from the chart camera, nor does it test real BSP geometry, source light settings, nodraw/blocklight filtering, atlas integration, or BSP export. Blender GUI/runtime validation of this AOV test remains pending; do not treat source inspection or Python compilation as a successful runtime test.
 
 If Shader AOV tagging cannot be made reliable on the combined mesh, stop and revise the architecture rather than shipping a bake that silently loses occlusion.
-
-If a reliable per-face mask cannot be extracted without changing the lighting/shadow solution, stop and revise the architecture rather than shipping a bake that silently loses occlusion.
 
 ## Stage 2: atlas integration
 
