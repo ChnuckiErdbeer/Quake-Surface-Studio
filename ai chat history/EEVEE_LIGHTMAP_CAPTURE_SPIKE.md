@@ -95,3 +95,22 @@ Indirect diffuse lighting is a separate milestone. Do not imply irradiance volum
 - Do not alter Cycles samples, bounce counts, light settings, or the user's active render engine permanently.
 - Do not write into the original lightmap image until the complete experiment succeeds.
 - Do not claim Blender runtime validation from Python unit tests or source inspection.
+
+
+## 2026-11-30 runtime result and harness correction
+
+The user ran the first Stage 1 AOV probe in Blender 5.3.0. It stopped with:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers; cannot read pass buffers.
+See Blender system console for the traceback.
+```
+
+The failure occurred in `render_scene()` before any AOV, beauty-pass or shadow-retention result was produced. Source inspection found that the script rendered a separately-created temporary scene by passing `scene=scene.name` to the render operator, then inspected the global Render Result while the user's original scene remained active. Do not treat this as an AOV feature failure.
+
+Commit `93a1a9d375adecd0f013c5a6155d06f257644f10` changes `render_scene()` to temporarily set the current window's scene to the probe scene, render under a scene/view-layer context override, immediately copy all pass buffers/channel counts and dimensions into Python tuples, and restore the user's previous scene in a `finally` block. Baseline, AOV and receiver-only comparisons now consume those snapshots.
+
+**Validation status:** source change committed; no Blender 5.3 runtime rerun or CI result is recorded yet. Stage 1 remains unverified. Next action is to rerun this latest file in Blender 5.3.0 and inspect the full `QSS Eevee Face AOV Report`, Combined PNG and AOV mask PNG. If the readback succeeds, assess the three acceptance criteria above before continuing to chart/atlas work.
