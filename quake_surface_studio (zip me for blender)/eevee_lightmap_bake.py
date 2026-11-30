@@ -310,6 +310,7 @@ def build_world_capture_frame(obj, chart, *, sample_spacing=16.0, guard_pixels=2
         "camera_z": z_axis,
         "camera_y_sign": y_sign,
         "world_sample_spacing": world_sample_spacing,
+        "pixel_size": world_sample_spacing,
         "orthographic_width": float(layout["width"]) * world_sample_spacing,
         "orthographic_height": float(layout["height"]) * world_sample_spacing,
         "pixel_size": world_sample_spacing,
