@@ -125,3 +125,30 @@ GitHub Actions run [46517101639](https://github.com/ChnuckiErdbeer/Quake-Surface
 - CI uploaded the ordinary version 0.21.28 package artifact (ID `15426301848`; 337,680 bytes; GitHub digest `sha256:9e1cb7a646eb93e31c8dbca93549caf73b92a84c3ce098242772d0ed8fde640e`).
 
 This run does not execute Blender or the manual probe. It does not runtime-validate the change in `render_scene()`. The uploaded package is an experimental-branch CI artifact, not a new production release; its ZIP was not independently downloaded/integrity-checked during this session.
+
+
+## 2026-11-30 late follow-up — second user failure and compositor rewrite
+
+The user reran the probe after the temporary-scene activation fix and still received:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+```
+
+The scene context was now correct. The remaining fault was the probe's assumption that the `bpy.data.images["Render Result"]` image datablock exposes internal RenderResult layer/pass buffers. No AOV data was read; this is not evidence that Eevee AOVs are unsupported.
+
+The script has now been rewritten to use the Blender 5.x compositor:
+- Create a standalone `CompositorNodeTree` and assign it to `scene.compositing_node_group`.
+- Add a Render Layers node and Group Output with an Image Color interface socket.
+- Route Combined and the custom Color AOV to the Group Output in separate renders.
+- Save/reload baseline Combined, instrumented Combined, AOV mask, and receiver-only reference images; sample ordinary image pixel buffers.
+- Preserve temporary-scene activation and restore the user's original scene.
+
+Source commits: `363c00304c20f465a7dcf5027b862e137309c63d` and `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a`.
+
+**Validation status:** source-inspected only. No Blender 5.3 runtime test has been performed for this compositor implementation. The last confirmed CI run is for an earlier commit and does not validate this code.
+
+Next action: user reruns the latest script at `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a` and supplies the full report and four generated PNGs. Stage 1 remains unverified; do not start atlas integration or touch production Cycles.
