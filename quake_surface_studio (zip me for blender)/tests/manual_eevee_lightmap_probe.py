@@ -307,7 +307,7 @@ def main():
         # Keep a readable report inside the .blend session. Blender assigns a
         # numeric suffix if a report with this name already exists.
         report_text = bpy.data.texts.new("QSS Eevee Probe Report")
-        report_text.write("\\n".join(report_lines))
+        report_text.write("\n".join(report_lines))
 
         # Text Editor scripts send print() to Blender's system console, which
         # may not be visible. Show the key results in a regular UI popup too.
