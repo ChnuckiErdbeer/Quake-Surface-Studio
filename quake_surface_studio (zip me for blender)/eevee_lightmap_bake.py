@@ -60,6 +60,7 @@ def collect_world_charts(obj):
     parsed = bsp.BSP29.from_file(bpy.path.abspath(source_path))
     source_faces = parsed.faces()
     source_planes = parsed.planes()
+    inline_entities = _json_inline_entity_map(obj, parsed)
     names = (
         "qss_bsp_face_id",
         "qss_bsp_model_id",
@@ -126,6 +127,7 @@ def collect_world_charts(obj):
             "polygon_indices": [],
         }
 
+        chart["model_entity"] = inline_entities.get(str(chart["model_id"]))
         key = (
             chart["model_id"],
             chart["atlas_x"],
@@ -165,13 +167,25 @@ def collect_world_charts(obj):
     return charts
 
 
-def _json_inline_entity_map(obj):
-    raw = str(obj.get("qss_inline_model_entities", "{}") or "{}")
+def _json_inline_entity_map(obj, parsed):
+    """Resolve the persisted model->entity index map against BSP entity records."""
+    raw = str(obj.get("qss_inline_model_entity_map", "{}") or "{}")
     try:
-        value = json.loads(raw)
+        index_map = json.loads(raw)
     except (TypeError, ValueError) as exc:
-        raise RuntimeError(f"Inline-model entity metadata is invalid: {exc}") from exc
-    return value if isinstance(value, dict) else {}
+        raise RuntimeError(f"Inline-model entity index metadata is invalid: {exc}") from exc
+    entities = bsp.parse_entities_lump(parsed.lumps[bsp.LUMP_ENTITIES])
+    result = {}
+    if isinstance(index_map, dict):
+        for model_key, entity_index in index_map.items():
+            try:
+                model_id = int(model_key)
+                entity_id = int(entity_index)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= entity_id < len(entities):
+                result[str(model_id)] = entities[entity_id]
+    return result
 
 
 def _transform_quake_point(point, model_entity):
@@ -242,8 +256,7 @@ def build_world_capture_frame(obj, chart, *, sample_spacing=16.0, guard_pixels=2
     if not math.isfinite(unit_scale) or unit_scale <= 0.0:
         raise RuntimeError("The imported map has an invalid Quake unit scale.")
     flip_z = bool(obj.get("qss_flip_z", False))
-    inline_entities = _json_inline_entity_map(obj)
-    model_entity = inline_entities.get(str(int(chart["model_id"])))
+    model_entity = chart.get("model_entity")
 
     center_quake = layout["center"]
     center_world = _world_point(
