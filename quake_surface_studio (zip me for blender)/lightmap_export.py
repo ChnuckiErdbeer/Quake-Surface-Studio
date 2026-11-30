@@ -1134,6 +1134,7 @@ def world_chart_capture_layout(
     *,
     sample_spacing: float = 16.0,
     guard_pixels: int = 1,
+    camera_offset: float = 1024.0,
     basis_tolerance: float = 1e-5,
 ) -> dict[str, Any]:
     """Describe an exact orthographic capture for a world-aligned lightmap chart.
@@ -1178,7 +1179,8 @@ def world_chart_capture_layout(
     guard = int(guard_pixels)
     tolerance = float(basis_tolerance)
 
-    scalars = (distance, s_min, t_min, spacing, tolerance)
+    offset = float(camera_offset)
+    scalars = (distance, s_min, t_min, spacing, offset, tolerance)
     if not all(math.isfinite(value) for value in scalars):
         raise ValueError("World chart capture coordinates must be finite.")
     if spacing <= 0.0:
@@ -1187,6 +1189,8 @@ def world_chart_capture_layout(
         raise ValueError("World chart capture dimensions must be positive.")
     if guard < 0:
         raise ValueError("World chart capture guard pixels cannot be negative.")
+    if offset <= 0.0:
+        raise ValueError("World chart capture camera offset must be positive.")
     if tolerance <= 0.0:
         raise ValueError("World chart capture basis tolerance must be positive.")
 
@@ -1220,8 +1224,7 @@ def world_chart_capture_layout(
         for i in range(3)
     )
     camera_position = tuple(
-        axis_s[i] * center_s + axis_t[i] * center_t + normal[i] * distance
-        for i in range(3)
+        center[i] + normal[i] * offset for i in range(3)
     )
     return {
         "width": capture_width,
@@ -1235,7 +1238,11 @@ def world_chart_capture_layout(
         "center_s": center_s,
         "center_t": center_t,
         "center": center,
-        "camera_position_on_plane": camera_position,
+        "camera_position": camera_position,
+        "camera_offset": offset,
+        "camera_local_x": axis_s,
+        "camera_local_y": axis_t,
+        "camera_local_z": normal,
         "axis_s": axis_s,
         "axis_t": axis_t,
         "normal": normal,
