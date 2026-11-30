@@ -22699,3 +22699,34 @@ After the documentation update, the experiment head's GitHub Actions run complet
 - Python compilation passed and **330 standalone tests passed**.
 - Package assembly verified the `quake_surface_studio/__init__.py` package root and uploaded artifact `15426301848` (0.21.28 label; 337,680 bytes; GitHub digest `9e1cb7a646eb93e31c8dbca93549caf73b92a84c3ce098242772d0ed8fde640e`).
 - This is not a Blender runtime test; the latest manual AOV script still requires the user's rerun. Artifact ZIP was not independently downloaded/integrity-checked and is not being presented as a new release build.
+
+
+---
+
+## SLOPGATE project session — 2026-11-30 late follow-up
+
+### User's second Stage 1 result
+
+The user reran the AOV probe after the active-scene fix and received:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+```
+
+This confirms that the active-scene context fix alone was insufficient. The code still treated the `Render Result` image datablock as though it exposed internal RenderResult layers. It failed before reading any AOV/mask/shadow values. This is not an AOV support result.
+
+### Assistant investigation and changes
+
+- Reviewed Blender 5.0+ compositor migration documentation: compositor node trees are standalone `CompositorNodeTree` datablocks assigned to `scene.compositing_node_group`; the top-level output is a `NodeGroupOutput` node with a Color output socket. The Render Layers node exposes passes as compositor sockets.
+- Reworked `manual_eevee_face_aov_probe.py` to route Combined and the custom Color AOV through a compositor Group Output into separate PNG renders, reload those ordinary images, and sample their pixel buffers. It also writes baseline, instrumented Combined, AOV mask, and receiver-only reference files.
+- Source rewrite commit: `363c00304c20f465a7dcf5027b862e137309c63d`; final script commit: `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a`.
+- Updated the maintained handoff and spike design note.
+
+### Validation status and next action
+
+The compositor rewrite is source-inspected but has not been run in Blender 5.3.0. No new CI result is confirmed for these commits. The earlier CI run `46517101639` tested an older commit and must not be used as evidence for this rewrite.
+
+User should rerun the latest script from `experiment/eevee-lightmap-capture-spike` at `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a`, then provide the full report and generated baseline Combined, instrumented Combined, AOV mask, and receiver-only PNGs. Stage 1 remains unverified. No production code or Cycles behavior changed.
