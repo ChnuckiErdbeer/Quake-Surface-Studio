@@ -22783,3 +22783,12 @@ All acceptance checks passed: AOV exists and marks receiver pixels; non-target g
 CI for exact probe commit `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c`: run `46527934579` succeeded; compilation, standalone tests, package assembly and upload passed. Artifact ID `15430926202`, 0.21.28-labeled experimental installer, 338,653 bytes, digest `8c1eab66dcb9606f7601775ff9810920e9789987ead59edf1cd107b491e47614`. The artifact was not independently downloaded/integrity checked.
 
 Next: isolated Stage 2 chart-projection spike. Reuse SLOPGATE's existing world-chart basis and pixel-centre math; render an orthographic view normal to the chart plane with camera axes aligned to chart `axis_s/axis_t`; keep all scene geometry as shadow casters and use the receiver AOV for isolation; write only to disposable linear float images; test exact luxel-centre mapping, chart coverage, edge guard pixels, self-occlusion and thin geometry. Do not integrate atlas writes or alter production Cycles until Stage 2 passes. Multi-view recovery for camera-occluded texels remains an open design question.
+
+
+### 2026-12-01 — Eevee bake implementation kickoff
+
+User approved Eevee backend integration and retiring the internal Quake Direct CPU solver while retaining the external ericw-tools integration. Implementation is on `feature/eevee-chart-lightmap-bake`, draft PR #7.
+
+Stage 2a added pure orthographic chart capture geometry and pixel-centre mapping helpers plus unit tests. CI run `46537948365` passed compilation, tests, package assembly and upload. Experimental 0.21.28 artifact ID `15434298269`, 340,553 bytes, digest `ff900ec2a0ff99914357440ae6eedf82455db52f2c756019efb3d497089c805f`; not independently ZIP-verified.
+
+Important coordinate discovery: chart basis/bounds are raw Quake coordinates. Imported mesh vertices include inline entity transform, unit scale and optional Z reflection. Camera adapter must apply the same transforms plus object matrix, and reject non-orthonormal transformed frames. Next: Stage 2b disposable Blender 5.3 chart capture harness, per-face AOV on duplicated material variants, active map collection geometry/lights retained, linear 32-bit EXR outputs, explicit coverage/occlusion report. No production atlas writes until actual-map runtime test passes. Cycles unchanged; CPU solver removal deferred until stable reviewed cleanup.
