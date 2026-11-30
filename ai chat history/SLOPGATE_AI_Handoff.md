@@ -2610,3 +2610,30 @@ Stage 2b: implement a disposable Blender 5.3 chart capture harness using:
 - report valid receiver pixels, expected chart sample centres, missing/occluded luxels, non-target leakage, non-finite samples and image statistics.
 
 Do not write the production atlas yet. Need user-run Blender 5.3 validation on an actual imported BSP map before Stage 2c atlas staging. Preserve Cycles and do not remove CPU solver until a separate reviewed cleanup commit after Eevee bake integration is stable.
+
+
+## Eevee bake implementation — Stage 2b capture adapter (2026-12-01)
+
+Branch: `feature/eevee-chart-lightmap-bake`, draft PR #7:
+https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/pull/7
+
+Added:
+- `quake_surface_studio (zip me for blender)/eevee_lightmap_bake.py`
+- `quake_surface_studio (zip me for blender)/tests/manual_eevee_chart_capture_probe.py`
+
+The adapter requires a selected imported SLOPGATE BSP29 mesh in Object Mode, current world-chart attributes, working lightmap image and reachable original BSP file. It groups polygons by world-chart metadata, recovers chart plane normal/distance from source BSP face/plane records with side sign, and resolves inline model entity transforms through `qss_inline_model_entity_map` (model index -> BSP entity index) plus the source BSP entity lump.
+
+Chart camera coordinates apply inline entity transforms, unit scale, optional Z reflection and map object matrix. Directions subtract transformed origin to avoid translation. Nonuniform scale/shear is rejected.
+
+For each selected chart the adapter duplicates active map collection objects into a temporary scene, duplicates mesh/material data, adds per-face Shader AOV writers (target chart=1, all other faces=0), retains active map geometry and lights, renders Combined and AOV separately to 32-bit OpenEXR, and samples projected chart luxel centres. It reports coverage/missing/occluded/out-of-bounds samples, non-finite RGB values, image statistics and EXR paths. Temporary scene/datablocks are cleaned. Diagnostic EXRs are retained/loaded. Production atlas is never modified.
+
+Manual probe script captures the largest chart by default. It must be run from Blender 5.3 with a real imported BSP selected. No Blender runtime validation has yet been performed on the adapter. Missing AOV sample centres may represent occlusion OR empty regions of a chart bounding rectangle; inspect EXR and compare with geometry before interpreting. Inline-model shadow policy parity with Cycles remains unverified. No production bake operator integration, atlas writes or CPU solver removal yet.
+
+Latest code commits:
+- adapter initial: `e54dbe27ca2348fbdb50f1596c7989bc0e7d3e11`
+- BSP plane + inline transform correction: `c500433ebd256c76349065f08f89cbefc14d5f4e`
+- pixel scale correction: `e0980bfdbaf4b4d4986079de1ad044abf4690e60`
+- inline entity map correction: `585eff94b41c836f0b1855951405e5cb4160ca0d`
+- camera datablock cleanup: `4e446ef77de7abf906101557e8deb31a10936bf0`
+
+Stage 2b remains experimental and requires Blender 5.3 actual-map test before proceeding to atlas staging. Cycles, external ericw-tools and internal CPU solver are unchanged.
