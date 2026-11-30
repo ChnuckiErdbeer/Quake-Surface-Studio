@@ -2373,3 +2373,65 @@ Add-on version: **0.21.25**
 Install 0.21.25 and make a fresh import. Assess the Cycles preview and baked lightmap at the same viewpoint and same indirect-bounce count, without touching the 18 delay controls first. Then use the new Settings controls to adjust one delay group's Energy, Range or Source Softness multiplier at a time. Expect similar spatial distribution, not pixel-identical values: the viewport uses textured materials while the bake temporarily uses white diffuse receivers, and the bake performs post-bake source-mean/output normalization.
 
 The TrenchBroom FGD / per-light SLOPGATE Cycles property-key schema is post-1.0 and must not be pulled into this 0.21.25 task. The confirmed white edge-strip fix remains closed and must be kept separate from lighting tuning.
+
+
+## Isolated Eevee chart-capture investigation — 2026-11-30
+
+This is a research spike on a separate branch/PR. It is not a production lighting change and does not supersede the production 0.21.28 Cycles workflow documented above.
+
+- **Experiment branch:** `experiment/eevee-lightmap-capture-spike`
+- **Draft PR:** [#6 — Evaluate Eevee chart-based lightmap capture](https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/pull/6)
+- **Current experiment head after the first Stage 1 harness fix:** `93a1a9d375adecd0f013c5a6155d06f257644f10`
+- **Production/base branch:** `fix/0.21.17-world-aligned-lightmap-charts`, base commit `f59731f239eb3221769a1f2c42a04d7e7550b867`.
+- No production add-on code, Cycles defaults, or production bake path has been changed. The new scripts live under the add-on package's `tests/` directory and are manual Blender probes, not automated Blender GUI tests.
+
+### Stage 0 — Eevee renderer feasibility: USER-RUN, PASSED
+
+The user ran `manual_eevee_lightmap_probe.py` in Blender 5.3.0. Reported:
+- Engine: `BLENDER_EEVEE`
+- Resolution: 256 × 256
+- Render time: 0.4316 s
+- Sampled pixels: 8,192
+- Lit samples: 7,878
+- Maximum luminance: 1.00000
+- Mean luminance: 0.86987
+- PNG output under Blender's temporary directory.
+
+This verifies a basic Eevee render and non-empty pixel readback for the synthetic receiver/blocker scene. It does not validate per-face masking, chart projection, a real BSP, Cycles parity, or a production lightmap bake.
+
+### Stage 1 — per-face Shader AOV isolation: FIRST RUN BLOCKED BY PROBE HARNESS
+
+The user ran `manual_eevee_face_aov_probe.py` in Blender 5.3.0 and received exactly:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers; cannot read pass buffers.
+See Blender system console for the traceback.
+```
+
+Source inspection found that the probe created a separate temporary scene, called `bpy.ops.render.render(..., scene=scene.name)`, and then attempted to read the global `Render Result` while the user's original scene was still active. The reported failure occurs before the AOV mask, Combined-pass comparison, or shadow-retention measurements are evaluated. Therefore this result is **not evidence that Eevee Shader AOVs are unsupported**, and Stage 1 remains unverified.
+
+### Stage 1 harness correction committed — NOT YET USER-VALIDATED
+
+Commit `93a1a9d375adecd0f013c5a6155d06f257644f10` changes the manual probe:
+- Temporarily activates the probe scene in the current Blender window before rendering.
+- Uses a context override with the probe scene and its view layer.
+- Copies each render pass's pixel buffer, channel count and image dimensions into ordinary Python values immediately after rendering.
+- Restores the user's previous scene in a `finally` block.
+- Uses the captured snapshots for baseline, AOV and receiver-only comparisons, rather than retaining live Render Result pass references across later renders.
+
+This is source-committed but **has not been executed in Blender 5.3.0 yet**. Python CI/runtime confirmation was not available at the time this note was written. Do not claim the correction is runtime-verified or that Stage 1 has passed.
+
+### Immediate next action
+
+Ask the user to replace/reopen `quake_surface_studio (zip me for blender)/tests/manual_eevee_face_aov_probe.py` from experiment commit `93a1a9d375adecd0f013c5a6155d06f257644f10` and run it again from Blender's Scripting workspace. Read the `QSS Eevee Face AOV Report` Text datablock. The updated no-layers error, if it recurs, now includes the probe scene name and current context scene to make diagnosis more specific.
+
+Only after a successful complete report should we evaluate:
+1. Receiver-tagged AOV pixels exclude visible blocker pixels.
+2. Non-target blocker geometry remains visible in Combined.
+3. Adding AOV nodes leaves the Combined pass unchanged within tolerance.
+4. Blocker shadows remain measurable on receiver pixels selected by the AOV.
+
+Keep the spike isolated. Do not merge it into the production branch, add an Eevee bake UI, replace Cycles, or proceed to atlas integration until Stage 1 passes in the user's Blender runtime and the mask/shadow limitations are understood.
