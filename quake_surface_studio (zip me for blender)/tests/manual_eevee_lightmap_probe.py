@@ -320,6 +320,8 @@ def main():
 
     # Keep the caller's editor and UI context untouched. The result image
     # remains loaded as a Blender image datablock for manual viewing.
+    # To inspect it, switch an area to Image Editor and choose
+    # "QSS Eevee Probe Result" from the image selector.
 
     if image is not None:
         window_manager = bpy.context.window_manager
