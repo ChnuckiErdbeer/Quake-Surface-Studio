@@ -114,3 +114,14 @@ The failure occurred in `render_scene()` before any AOV, beauty-pass or shadow-r
 Commit `93a1a9d375adecd0f013c5a6155d06f257644f10` changes `render_scene()` to temporarily set the current window's scene to the probe scene, render under a scene/view-layer context override, immediately copy all pass buffers/channel counts and dimensions into Python tuples, and restore the user's previous scene in a `finally` block. Baseline, AOV and receiver-only comparisons now consume those snapshots.
 
 **Validation status:** source change committed; no Blender 5.3 runtime rerun or CI result is recorded yet. Stage 1 remains unverified. Next action is to rerun this latest file in Blender 5.3.0 and inspect the full `QSS Eevee Face AOV Report`, Combined PNG and AOV mask PNG. If the readback succeeds, assess the three acceptance criteria above before continuing to chart/atlas work.
+
+
+### CI result for the harness correction
+
+GitHub Actions run [46517101639](https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46517101639), associated with branch head `1cb1e8112f65234008eee8326d6024579ab11838`, completed successfully on 2026-11-30:
+- Python compilation passed.
+- **330 standalone tests passed**.
+- The add-on package folder was assembled and the workflow verified `dist/quake_surface_studio/__init__.py`.
+- CI uploaded the ordinary version 0.21.28 package artifact (ID `15426301848`; 337,680 bytes; GitHub digest `sha256:9e1cb7a646eb93e31c8dbca93549caf73b92a84c3ce098242772d0ed8fde640e`).
+
+This run does not execute Blender or the manual probe. It does not runtime-validate the change in `render_scene()`. The uploaded package is an experimental-branch CI artifact, not a new production release; its ZIP was not independently downloaded/integrity-checked during this session.
