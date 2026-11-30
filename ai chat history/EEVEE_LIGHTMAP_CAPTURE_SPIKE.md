@@ -232,3 +232,16 @@ Proceed with a **separate chart-projection capture spike**, not a production bak
 6. Validate pixel-centre mapping against known world positions and compare a synthetic planar chart to expected positions before integrating atlas packing/gutter dilation.
 
 Stage 2 acceptance: every valid chart luxel centre maps to the correct capture pixel within a defined subpixel tolerance; AOV excludes non-target faces; all other scene geometry still casts shadows; no chart texels are lost due to camera clipping or orientation; linear RGB readback is preserved. Multi-view recovery for camera-occluded texels is a separate design decision if a single chart-normal view cannot cover them.
+
+
+## 2026-12-01 — Stage 2a implementation: deterministic chart camera layout
+
+On feature branch `feature/eevee-chart-lightmap-bake`, added pure helpers to `lightmap_export.py`:
+
+- `world_chart_capture_layout()` validates finite, normalized, orthogonal, right-handed chart axes and positive dimensions/spacing/camera offset.
+- Computes the exact capture raster size from chart luxel dimensions plus guard pixels.
+- Computes orthographic world-space width/height so each capture pixel spans exactly one chart sample spacing.
+- Centres the camera over the first/last luxel-centre bounds and returns camera local X/Y/Z basis and a configurable offset on the chart normal.
+- `world_chart_capture_pixel_coordinates()` maps chart sample centres to pixel-centre coordinates, explicitly matching the existing atlas top-origin convention after vertical flip of the compositor capture.
+
+Unit tests added for frame size, camera centre, guard bands, pixel-centre mapping, handedness/orthogonality and invalid metadata. CI has not yet run on this implementation. No Blender camera/render adapter exists yet; no real map capture or production atlas writes have been implemented. Existing Cycles operator and Quake Direct solver are unchanged at this stage.
