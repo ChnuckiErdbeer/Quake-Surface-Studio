@@ -291,18 +291,27 @@ def main():
         image.name = RESULT_IMAGE_NAME
         metrics = inspect_render(image)
 
-        print(
-            "QSS_EEVEE_PROBE "
-            f"blender={bpy.app.version_string} "
-            f"engine={probe_scene.render.engine} "
-            f"resolution={args.resolution}x{args.resolution} "
-            f"render_seconds={elapsed:.4f} "
-            f"sampled_pixels={metrics['sample_count']} "
-            f"lit_samples={metrics['lit_samples']} "
-            f"max_luminance={metrics['max_luminance']:.5f} "
-            f"mean_luminance={metrics['mean_luminance']:.5f} "
-            f"output={output_path}"
-        )
+        report_lines = [
+            "SLOPGATE Eevee Probe",
+            f"Blender: {bpy.app.version_string}",
+            f"Engine: {probe_scene.render.engine}",
+            f"Resolution: {args.resolution} x {args.resolution}",
+            f"Render time: {elapsed:.4f} seconds",
+            f"Sampled pixels: {metrics['sample_count']}",
+            f"Lit samples: {metrics['lit_samples']}",
+            f"Maximum luminance: {metrics['max_luminance']:.5f}",
+            f"Mean luminance: {metrics['mean_luminance']:.5f}",
+            f"PNG output: {output_path}",
+        ]
+
+        # Keep a readable report inside the .blend session. Blender assigns a
+        # numeric suffix if a report with this name already exists.
+        report_text = bpy.data.texts.new("QSS Eevee Probe Report")
+        report_text.write("\\n".join(report_lines))
+
+        # Text Editor scripts send print() to Blender's system console, which
+        # may not be visible. Show the key results in a regular UI popup too.
+        print("QSS_EEVEE_PROBE " + " | ".join(report_lines[1:]))
 
     finally:
         if probe_scene is not None:
@@ -318,6 +327,24 @@ def main():
             original_area.spaces.active.image = image
         elif original_area.type == "IMAGE_EDITOR":
             original_area.spaces.active.image = image
+
+    if image is not None:
+        window_manager = bpy.context.window_manager
+        if window_manager is not None and bpy.context.window is not None:
+            popup_lines = report_lines[:8]
+
+            def draw_probe_report(self, context):
+                for line in popup_lines:
+                    self.layout.label(text=line)
+                self.layout.separator()
+                self.layout.label(text="Full report: Text datablock")
+                self.layout.label(text="QSS Eevee Probe Report")
+
+            window_manager.popup_menu(
+                draw_probe_report,
+                title="SLOPGATE Eevee Probe",
+                icon="INFO",
+            )
 
 
 if __name__ == "__main__":
