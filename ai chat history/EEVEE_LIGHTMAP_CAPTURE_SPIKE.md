@@ -33,6 +33,21 @@ This creates a lit receiver plane, an occluding cube, an orthographic camera ali
 
 This verifies the Blender 5.3 Eevee render API, orthographic chart projection, pixel readback, and shadow rendering. It does **not** yet prove per-face isolation or match Cycles output.
 
+### Stage 1 manual per-face AOV probe
+
+Run `quake_surface_studio (zip me for blender)/tests/manual_eevee_face_aov_probe.py` from Blender's Text Editor in the Scripting workspace.
+
+The script builds one temporary mesh containing one receiver polygon and six blocker polygons. The receiver material writes 1.0 to a Value AOV named `QSS_TargetFace`; the blocker material writes 0.0. All seven polygons remain in the same mesh and render scene.
+
+It performs three renders:
+- Baseline Combined pass with the combined mesh, before adding AOV Output nodes.
+- Combined + AOV pass after adding the AOV Output nodes. The Combined pass is compared against baseline to detect changes caused by instrumentation.
+- Receiver-only reference pass, with the combined mesh hidden. This measures how much darker AOV-tagged receiver pixels become when the blocker is present.
+
+The report is saved in a Text datablock named `QSS Eevee Face AOV Report`. Two PNGs are also written to Blender's temporary directory: `qss_eevee_face_aov_combined.png` and `qss_eevee_face_aov_mask.png`. The latter should be white on visible receiver polygons and black on visible blocker polygons.
+
+This tests material-slot/per-polygon AOV tagging on a combined mesh, non-target visibility, instrumentation neutrality, and whether blocker shadows remain on target-tagged pixels. It does not reconstruct receiver samples hidden from the chart camera, nor does it test real BSP geometry, source light settings, nodraw/blocklight filtering, atlas integration, or BSP export. Blender GUI/runtime validation remains dependent on running this script in Blender 5.3.
+
 ## Stage 1: target-face isolation (blocking question)
 
 A chart render must include the target face's illumination while excluding unrelated camera-visible surfaces, without removing those surfaces as shadow casters. The imported BSP is a single combined mesh, so object-level visibility is insufficient.
