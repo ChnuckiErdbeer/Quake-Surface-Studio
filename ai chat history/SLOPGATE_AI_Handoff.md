@@ -2564,3 +2564,49 @@ Proceed with a **separate chart-projection capture spike**, not a production bak
 6. Validate pixel-centre mapping against known world positions and compare a synthetic planar chart to expected positions before integrating atlas packing/gutter dilation.
 
 Stage 2 acceptance: every valid chart luxel centre maps to the correct capture pixel within a defined subpixel tolerance; AOV excludes non-target faces; all other scene geometry still casts shadows; no chart texels are lost due to camera clipping or orientation; linear RGB readback is preserved. Multi-view recovery for camera-occluded texels is a separate design decision if a single chart-normal view cannot cover them.
+
+
+## Eevee bake implementation kickoff — Stage 2a (2026-12-01)
+
+User approved proceeding from the successful Stage 1 AOV probe to integrate an opt-in Eevee lightmap backend, alongside the existing Cycles backend. User also explicitly authorized retiring the internal Quake Direct CPU solver because ericw-tools is the authoritative optional Quake-compatible external compiler path. Preserve the external ericw settings/integration and all workflows.
+
+Implementation branch: `feature/eevee-chart-lightmap-bake`, draft PR #7:
+https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/pull/7
+
+### Stage 2a completed in source
+
+Added to `lightmap_export.py`:
+- `world_chart_capture_layout()`: validates finite/normalized/orthogonal/right-handed world-chart basis, dimensions, spacing, guard pixels and camera offset; returns exact capture raster size, orthographic frame dimensions, chart centre, camera position and camera local basis.
+- `world_chart_capture_pixel_coordinates()`: maps chart luxel centres into capture pixel-centre coordinates, with explicit bottom-up/atlas row convention.
+
+Added unit tests for capture bounds, camera centre, guard band, pixel-centre mapping, invalid basis, invalid dimensions and non-finite metadata.
+
+PR head at initial implementation commit: `24914ec0df25d0857eff5cfb4808b92160ff0af2`.
+
+### CI / package
+
+GitHub Actions run `46537948365` passed all steps: Python compilation, standalone tests, version read, add-on package assembly and artifact upload. Artifact:
+- ID `15434298269`
+- Name `Quake-Surface-Studio-v0.21.28-Blender-Install`
+- Size 340,553 bytes
+- Digest `sha256:ff900ec2a0ff99914357440ae6eedf82455db52f2c756019efb3d497089c805f`
+- Expires 2027-02-28
+- This is an experimental branch installer retaining version label 0.21.28, not a release. ZIP not independently downloaded/verified.
+
+### Important source-coordinate discovery
+
+BSP chart metadata (`axis_s`, `axis_t`, `s_min`, `t_min`, plane distance) is in raw Quake coordinates. Imported mesh vertices are converted by `_quake_to_blender_position`: unit scaling and optional Z reflection. Inline brush-model vertices additionally pass through `bsp.transform_inline_model_position` using the inline entity origin/angles before unit conversion. The object stores `qss_unit_scale`, `qss_flip_z`, `qss_inline_model_entities` and per-face `qss_bsp_model_id`. The next camera adapter MUST transform chart centres and basis vectors with the same model transform + unit scale + optional Z reflection + object matrix; do not use raw chart vectors directly as Blender camera axes. Inline model transform is a rotation/translation in Quake coordinates; transform directions by subtracting transformed origin. Reject unsupported non-orthonormal transforms rather than misprojecting samples.
+
+### Next implementation
+
+Stage 2b: implement a disposable Blender 5.3 chart capture harness using:
+- active map collection from `qss_map_collection` as scene boundary;
+- world-chart face attributes and per-face model IDs to group faces into chart records;
+- duplicate active BSP mesh and temporary material variants (preserve source materials) to write `QSS_TargetFace` Color AOV only for the target chart;
+- all other active-map geometry and active-map lights retained as shadow casters/illuminators;
+- orthographic camera from the transformed chart frame;
+- Combined + AOV rendered to linear 32-bit OpenEXR, not display-transformed PNG;
+- explicit vertical row orientation check;
+- report valid receiver pixels, expected chart sample centres, missing/occluded luxels, non-target leakage, non-finite samples and image statistics.
+
+Do not write the production atlas yet. Need user-run Blender 5.3 validation on an actual imported BSP map before Stage 2c atlas staging. Preserve Cycles and do not remove CPU solver until a separate reviewed cleanup commit after Eevee bake integration is stable.
