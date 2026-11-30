@@ -2482,3 +2482,21 @@ Relevant Blender 5.0+ compositor API migration: the scene compositor is a standa
 User should replace/reopen `manual_eevee_face_aov_probe.py` from the latest experiment branch head `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a` and run it in Blender 5.3.0. Read the `QSS Eevee Face AOV Report` Text datablock and inspect the four generated PNGs: baseline Combined, instrumented Combined, AOV mask, receiver-only reference. If it errors, provide the new exact error and console traceback.
 
 Do not proceed to atlas integration until Stage 1 produces a valid mask, confirms Combined-pass stability, and measures blocker shadow retention. Production Cycles and the production bake workflow remain unchanged.
+
+
+## Eevee AOV probe — repeated legacy error (2026-11-30)
+
+The user again reported the exact error from the earlier Render Result layer-reader implementation:
+
+```
+RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+```
+
+Checked the current experiment source at head `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c`:
+- It does not contain this error string.
+- It no longer defines `snapshot_render_passes()`.
+- It does define `build_compositor()` and `capture_image_file()`; the compositor rewrite routes Combined / custom Color AOV to file outputs and reads ordinary image pixel buffers.
+
+Therefore the exact reported exception cannot be raised by the latest committed file. The likely explanation is that Blender ran an older in-memory Text datablock or an older local copy. Do not make another source change based on this duplicate report until the loaded script is verified.
+
+Next action: user must download the commit-pinned latest script, close/remove the old Text Editor datablock (the X beside its text name), reopen the newly downloaded file, and verify in the Text Editor that `def build_compositor` and `def capture_image_file` exist while `def snapshot_render_passes` does not. Then run that newly opened text. No runtime conclusion about AOV support can be made until the new source has actually executed.
