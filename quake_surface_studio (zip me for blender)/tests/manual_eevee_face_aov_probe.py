@@ -4,10 +4,11 @@ Run this script from Blender's Scripting workspace. It creates its own
 temporary scene and one combined mesh containing a receiver polygon plus
 blocker polygons. It does not modify the user's current scene.
 
-The probe renders three comparisons:
-  1. Baseline Combined pass with the combined receiver/blocker mesh.
-  2. Combined + QSS_TargetFace Value AOV, after AOV nodes are installed.
-  3. Receiver-only reference pass, with the combined mesh hidden.
+The probe renders four comparisons:
+  1. Baseline Combined image before AOV writer nodes are installed.
+  2. Combined image after AOV writer nodes are installed.
+  3. QSS_TargetFace Color AOV as a standalone compositor output image.
+  4. Receiver-only Combined reference image, with the combined mesh hidden.
 
 The third render quantifies actual shadow attenuation on AOV-tagged receiver
 pixels, rather than merely counting dark pixels.
@@ -39,8 +40,12 @@ DEFAULT_RESOLUTION = 256
 AOV_NAME = "QSS_TargetFace"
 
 OUTPUT_DIR = bpy.app.tempdir or tempfile.gettempdir()
+BASELINE_PATH = os.path.join(OUTPUT_DIR, "qss_eevee_face_aov_baseline.png")
 COMBINED_PATH = os.path.join(OUTPUT_DIR, "qss_eevee_face_aov_combined.png")
 MASK_PATH = os.path.join(OUTPUT_DIR, "qss_eevee_face_aov_mask.png")
+RECEIVER_ONLY_PATH = os.path.join(
+    OUTPUT_DIR, "qss_eevee_face_aov_receiver_only.png"
+)
 
 REPORT_NAME = "QSS Eevee Face AOV Report"
 COMBINED_IMAGE_NAME = "QSS Eevee Face AOV Combined"
@@ -79,7 +84,9 @@ def configure_scene(scene, resolution, combined_path):
     scene.render.image_settings.color_mode = "RGBA"
     scene.render.film_transparent = False
     scene.render.filepath = combined_path
-    scene.render.use_compositing = False
+    scene.render.use_file_extension = False
+    scene.render.image_settings.color_depth = "16"
+    scene.render.use_compositing = True
 
     scene.view_settings.view_transform = "Standard"
     scene.view_settings.look = "None"
@@ -108,10 +115,11 @@ def add_aov_output(material, value):
     node.name = "QSS Target Face AOV"
     node.label = "QSS target face tag"
     node.aov_name = AOV_NAME
-    value_input = node.inputs.get("Value")
-    if value_input is None:
-        raise RuntimeError("Shader AOV Output node has no Value input.")
-    value_input.default_value = float(value)
+    color_input = node.inputs.get("Color")
+    if color_input is None:
+        raise RuntimeError("Shader AOV Output node has no Color input.")
+    scalar = float(value)
+    color_input.default_value = (scalar, scalar, scalar, 1.0)
     material.node_tree.update_tag()
 
 
@@ -164,6 +172,54 @@ def create_combined_mesh(scene, receiver_material, blocker_material):
     return obj, mesh
 
 
+def build_compositor(scene, view_layer):
+    """Create Blender 5.x compositor nodes for explicit pass output.
+
+    Shader AOV passes are read from the Render Layers compositor node, not
+    from bpy.data.images['Render Result']. The compositor Group Output is
+    switched between Combined and the custom AOV for separate file renders.
+    """
+    tree = bpy.data.node_groups.new(
+        "QSS Eevee Face AOV Compositor [Temporary]",
+        "CompositorNodeTree",
+    )
+    tree.interface.new_socket(
+        name="Image",
+        in_out="OUTPUT",
+        socket_type="NodeSocketColor",
+    )
+
+    render_layers = tree.nodes.new("CompositorNodeRLayers")
+    render_layers.scene = scene
+    render_layers.layer = view_layer.name
+    render_layers.location = (-300.0, 0.0)
+
+    group_output = tree.nodes.new("NodeGroupOutput")
+    group_output.location = (100.0, 0.0)
+
+    scene.compositing_node_group = tree
+    scene.render.use_compositing = True
+    tree.links.new(
+        render_layers.outputs["Image"],
+        group_output.inputs["Image"],
+    )
+    return tree, render_layers, group_output
+
+
+def set_compositor_output(tree, group_output, source_socket):
+    """Route one Render Layers pass to the compositor's final Image output."""
+    output_socket = group_output.inputs.get("Image")
+    if output_socket is None:
+        raise RuntimeError("Compositor Group Output has no Image input.")
+
+    for link in list(tree.links):
+        if link.to_node == group_output and link.to_socket == output_socket:
+            tree.links.remove(link)
+
+    tree.links.new(source_socket, output_socket)
+    tree.update_tag()
+
+
 def build_probe_scene(resolution, combined_path):
     scene = bpy.data.scenes.new("QSS Eevee Face AOV Probe [Temporary]")
     meshes = []
@@ -171,6 +227,7 @@ def build_probe_scene(resolution, combined_path):
     lights = []
     cameras = []
     worlds = []
+    compositor_tree = None
 
     try:
         configure_scene(scene, resolution, combined_path)
@@ -224,7 +281,11 @@ def build_probe_scene(resolution, combined_path):
         view_layer = scene.view_layers[0]
         aov = view_layer.aovs.add()
         aov.name = AOV_NAME
-        aov.type = "VALUE"
+        aov.type = "COLOR"
+
+        compositor_tree, render_layers, group_output = build_compositor(
+            scene, view_layer
+        )
         return (
             scene,
             view_layer,
@@ -234,6 +295,9 @@ def build_probe_scene(resolution, combined_path):
             lights,
             cameras,
             worlds,
+            compositor_tree,
+            render_layers,
+            group_output,
         )
 
     except Exception:
@@ -260,23 +324,56 @@ def cleanup_scene(scene, meshes, materials, lights, cameras, worlds):
             if datablock is not None and datablock.users == 0:
                 collection.remove(datablock)
 
+    compositor_tree = getattr(scene, "compositing_node_group", None)
+    scene.compositing_node_group = None
+    if compositor_tree is not None and compositor_tree.users == 0:
+        bpy.data.node_groups.remove(compositor_tree)
+
     bpy.data.scenes.remove(scene)
 
 
-def render_scene(scene, write_still=False):
-    """Render the probe scene in its own context and snapshot pass buffers.
+def capture_image_file(path, pass_name):
+    """Load a rendered image from disk and snapshot its ordinary pixel buffer."""
+    if not os.path.isfile(path):
+        raise RuntimeError(
+            "Expected compositor render output was not written: " + path
+        )
 
-    Blender's Render Result is context-sensitive. Rendering a non-active scene
-    by name can produce a valid render file while leaving the UI's global
-    Render Result without that scene's layers. Temporarily activate/override
-    the probe scene, copy the pass data while it is active, then restore the
-    user's original scene before returning.
-    """
+    image = bpy.data.images.load(path, check_existing=False)
+    try:
+        width = int(image.size[0])
+        height = int(image.size[1])
+        channels = int(image.channels)
+        if width <= 0 or height <= 0:
+            raise RuntimeError(
+                f"Rendered image has invalid dimensions: {width} x {height}."
+            )
+        values = tuple(image.pixels[:])
+        expected = width * height * channels
+        if len(values) != expected:
+            raise RuntimeError(
+                f"Image pixel count mismatch for {path!r}: "
+                f"got {len(values)}, expected {expected}."
+            )
+        return {
+            "size": (width, height),
+            "passes": {pass_name: (values, channels)},
+        }
+    finally:
+        bpy.data.images.remove(image)
+
+
+def render_scene(scene, output_path):
+    """Render the active probe scene through its compositor to an image file."""
     window = bpy.context.window
     previous_scene = window.scene if window is not None else None
+    previous_path = scene.render.filepath
+    previous_extension = scene.render.use_file_extension
     view_layer = scene.view_layers[0]
 
     try:
+        scene.render.filepath = output_path
+        scene.render.use_file_extension = False
         if window is not None:
             window.scene = scene
             with bpy.context.temp_override(
@@ -284,49 +381,20 @@ def render_scene(scene, write_still=False):
                 scene=scene,
                 view_layer=view_layer,
             ):
-                bpy.ops.render.render(write_still=write_still)
-                return snapshot_render_passes(scene)
+                bpy.ops.render.render(write_still=True)
         else:
             with bpy.context.temp_override(
                 scene=scene,
                 view_layer=view_layer,
             ):
-                bpy.ops.render.render(write_still=write_still)
-                return snapshot_render_passes(scene)
+                bpy.ops.render.render(write_still=True)
+
+        return capture_image_file(output_path, "Image")
     finally:
+        scene.render.filepath = previous_path
+        scene.render.use_file_extension = previous_extension
         if window is not None and previous_scene is not None:
             window.scene = previous_scene
-
-
-def snapshot_render_passes(scene):
-    """Copy render dimensions and pass buffers before leaving scene context."""
-    result_image = bpy.data.images.get("Render Result")
-    if result_image is None:
-        raise RuntimeError(
-            f"Blender did not provide a Render Result image for {scene.name!r}."
-        )
-
-    render_layers = getattr(result_image, "layers", None)
-    if render_layers is None or len(render_layers) == 0:
-        context_scene = bpy.context.scene
-        context_name = context_scene.name if context_scene is not None else "<none>"
-        raise RuntimeError(
-            "Render Result has no layers for probe scene "
-            f"{scene.name!r} (current context scene: {context_name!r})."
-        )
-
-    render_layer = render_layers[0]
-    pass_buffers = {}
-    for render_pass in render_layer.passes:
-        pass_buffers[render_pass.name] = (
-            tuple(render_pass.rect),
-            int(render_pass.channels),
-        )
-
-    return {
-        "size": (int(result_image.size[0]), int(result_image.size[1])),
-        "passes": pass_buffers,
-    }
 
 
 def read_pass(render_capture, pass_name, expected_channels=None):
@@ -359,6 +427,23 @@ def extract_luminances(combined_values, channels, pixel_count):
             0.2126 * red + 0.7152 * green + 0.0722 * blue
         )
     return luminances
+
+
+def extract_aov_values(pixel_values, channels, pixel_count):
+    """Read the red component of the Color AOV image as a scalar mask."""
+    if channels < 3:
+        raise RuntimeError(
+            f"Color AOV output image has {channels} channels; expected RGB or RGBA."
+        )
+    expected_size = pixel_count * channels
+    if len(pixel_values) != expected_size:
+        raise RuntimeError(
+            "AOV image buffer size does not match its resolution."
+        )
+    return [
+        float(pixel_values[index * channels])
+        for index in range(pixel_count)
+    ]
 
 
 def percentile(sorted_values, fraction):
@@ -418,7 +503,10 @@ def compare_buffers(before, after):
     return max_delta, total_delta / len(before)
 
 
-def render_receiver_only_reference(scene, combined_obj, receiver_material):
+def render_receiver_only_reference(
+    scene, combined_obj, receiver_material, compositor_tree,
+    render_layers, group_output, output_path
+):
     """Render a receiver-only comparison while the combined mesh is hidden."""
     mesh = bpy.data.meshes.new("QSS Receiver-Only Reference Mesh")
     mesh.from_pydata(
@@ -440,8 +528,13 @@ def render_receiver_only_reference(scene, combined_obj, receiver_material):
 
     try:
         combined_obj.hide_render = True
-        render_capture = render_scene(scene, write_still=False)
-        values, channels = read_pass(render_capture, "Combined")
+        set_compositor_output(
+            compositor_tree,
+            group_output,
+            render_layers.outputs["Image"],
+        )
+        render_capture = render_scene(scene, output_path)
+        values, channels = read_pass(render_capture, "Image")
         return tuple(values), channels
     finally:
         combined_obj.hide_render = previous_hide_render
@@ -451,10 +544,21 @@ def render_receiver_only_reference(scene, combined_obj, receiver_material):
 
 
 def run_probe(resolution, output_dir):
+    baseline_path = os.path.join(
+        output_dir, os.path.basename(BASELINE_PATH)
+    )
     combined_path = os.path.join(
         output_dir, os.path.basename(COMBINED_PATH)
     )
     mask_path = os.path.join(output_dir, os.path.basename(MASK_PATH))
+    receiver_only_path = os.path.join(
+        output_dir, os.path.basename(RECEIVER_ONLY_PATH)
+    )
+    for stale_path in (
+        baseline_path, combined_path, mask_path, receiver_only_path
+    ):
+        if os.path.exists(stale_path):
+            os.remove(stale_path)
     os.makedirs(output_dir, exist_ok=True)
 
     scene = None
@@ -476,14 +580,21 @@ def run_probe(resolution, output_dir):
             lights,
             cameras,
             worlds,
-        ) = build_probe_scene(resolution, combined_path)
+            compositor_tree,
+            render_layers_node,
+            group_output,
+        ) = build_probe_scene(resolution, baseline_path)
 
-        # Baseline Combined pass: same mesh, materials, lights and camera,
-        # before adding the AOV writer nodes.
+        # Baseline Combined output before AOV writer nodes are installed.
+        set_compositor_output(
+            compositor_tree,
+            group_output,
+            render_layers_node.outputs["Image"],
+        )
         started = time.perf_counter()
-        baseline_capture = render_scene(scene, write_still=False)
+        baseline_capture = render_scene(scene, baseline_path)
         baseline_combined, baseline_channels = read_pass(
-            baseline_capture, "Combined"
+            baseline_capture, "Image"
         )
         baseline_combined = tuple(baseline_combined)
         baseline_seconds = time.perf_counter() - started
@@ -493,30 +604,51 @@ def run_probe(resolution, output_dir):
         add_aov_output(blocker_material, 0.0)
         view_layer.update()
 
-        # AOV render: write the Combined pass to disk as well as the AOV pass.
-        started = time.perf_counter()
-        aov_capture = render_scene(scene, write_still=True)
-        aov_render_seconds = time.perf_counter() - started
-
-        width, height = aov_capture["size"]
-        pixel_count = width * height
-
-        combined_values, combined_channels = read_pass(
-            aov_capture, "Combined"
+        # First render the beauty/Combined output again with AOV writers enabled.
+        set_compositor_output(
+            compositor_tree,
+            group_output,
+            render_layers_node.outputs["Image"],
         )
-        aov_values, aov_channels = read_pass(
-            aov_capture, AOV_NAME, expected_channels=1
+        started = time.perf_counter()
+        combined_capture = render_scene(scene, combined_path)
+        aov_render_seconds = time.perf_counter() - started
+        combined_values, combined_channels = read_pass(
+            combined_capture, "Image"
+        )
+
+        # Then route the custom Color AOV through the Render Layers node and
+        # compositor Group Output into a separate image file.
+        aov_socket = render_layers_node.outputs.get(AOV_NAME)
+        if aov_socket is None:
+            available = [socket.name for socket in render_layers_node.outputs]
+            raise RuntimeError(
+                f"Render Layers node has no {AOV_NAME!r} output. "
+                f"Available outputs: {', '.join(available)}"
+            )
+        set_compositor_output(
+            compositor_tree, group_output, aov_socket
+        )
+        started = time.perf_counter()
+        mask_capture = render_scene(scene, mask_path)
+        aov_pass_seconds = time.perf_counter() - started
+
+        width, height = mask_capture["size"]
+        pixel_count = width * height
+        aov_pixels, aov_channels = read_pass(mask_capture, "Image")
+        aov_values = extract_aov_values(
+            aov_pixels, aov_channels, pixel_count
         )
 
         expected_combined_size = pixel_count * combined_channels
-        expected_aov_size = pixel_count * aov_channels
+        expected_aov_size = pixel_count
         if len(combined_values) != expected_combined_size:
             raise RuntimeError(
-                "Combined pass buffer size does not match the render resolution."
+                "Combined image pixel buffer size does not match the render resolution."
             )
         if len(aov_values) != expected_aov_size:
             raise RuntimeError(
-                "AOV pass buffer size does not match the render resolution."
+                "AOV image pixel buffer size does not match the render resolution."
             )
 
         max_delta, mean_delta = compare_buffers(
@@ -539,7 +671,13 @@ def run_probe(resolution, output_dir):
         # the combined mesh hidden, then compare the AOV-tagged receiver pixels.
         receiver_only_values, receiver_only_channels = (
             render_receiver_only_reference(
-                scene, combined_obj, receiver_material
+                scene,
+                combined_obj,
+                receiver_material,
+                compositor_tree,
+                render_layers_node,
+                group_output,
+                receiver_only_path,
             )
         )
         if receiver_only_channels != combined_channels:
@@ -589,9 +727,7 @@ def run_probe(resolution, output_dir):
 
         image = load_result_image(combined_path, COMBINED_IMAGE_NAME)
         loaded_images.append(image)
-        mask_image = make_mask_image(
-            width, height, aov_values, mask_path
-        )
+        mask_image = load_result_image(mask_path, MASK_IMAGE_NAME)
         loaded_images.append(mask_image)
 
         checks = [
@@ -616,8 +752,9 @@ def run_probe(resolution, output_dir):
             f"Resolution: {width} x {height}",
             "Geometry: one mesh; 1 receiver polygon + 6 blocker polygons",
             f"Baseline render: {baseline_seconds:.4f} seconds",
-            f"AOV render: {aov_render_seconds:.4f} seconds",
-            f"AOV: {AOV_NAME} (Value)",
+            f"Combined + AOV instrumentation render: {aov_render_seconds:.4f} seconds",
+            f"AOV-only compositor render: {aov_pass_seconds:.4f} seconds",
+            f"AOV: {AOV_NAME} (Color via Render Layers compositor output)",
             f"Receiver-tagged pixels: {len(target_pixels)}",
             f"Non-target visible pixels: {non_target_visible_pixels}",
             f"AOV min / mean / max: {aov_min:.4f} / {aov_mean:.4f} / {aov_max:.4f}",
@@ -626,8 +763,10 @@ def run_probe(resolution, output_dir):
             f"Combined mean abs delta: {mean_delta:.8f}",
             f"Shadowed receiver samples vs receiver-only: {shadowed_target_pixels} ({shadow_fraction:.1%})",
             f"Median receiver shadow attenuation: {median_shadow_attenuation:.1%}",
-            f"Combined PNG: {combined_path}",
+            f"Baseline Combined PNG: {baseline_path}",
+            f"Instrumented Combined PNG: {combined_path}",
             f"AOV mask PNG: {mask_path}",
+            f"Receiver-only PNG: {receiver_only_path}",
             "Note: camera-occluded receiver texels are not reconstructed by this mask.",
         ]
 
