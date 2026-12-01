@@ -373,3 +373,33 @@ Inspect the three source node trees and report for each texture/image node: imag
 Keep the original scene, source materials, imported lights and production atlas untouched. Continue to fail closed on invalid/missing receiver samples. Do not integrate atlas writes yet. The ordinary restored-light capture should remain a separately reported diagnostic so material albedo and original map-light/AOV routing are not conflated.
 
 The user asked to retain the current communication character: clear Quake-engineering analysis delivered with friendly gaming-magazine energy. Keep that voice in explanations and handoff updates.
+
+
+## 2026-12-01 — Per-material unlit Base Color diagnostic implemented
+
+Code commit: `78c04a61b5223c489f7c7c87d6b72dd9cd96eefa` on `feature/eevee-chart-lightmap-bake`.
+
+### New measurements
+
+The capture probe now prints, for each chart material slot:
+- active Material Output Surface shader and identified Principled BSDF;
+- Principled Base Color default and its upstream source node/socket, plus Metallic, Roughness, Alpha, IOR and Coat Weight values and their input links where those sockets exist;
+- every Image Texture node's image datablock name, size, source, colour space, alpha mode, packed/file state, filepath, interpolation, projection, extension, Vector input (including UV Map name if present), and a bounded 16×16 representative RGB pixel sample;
+- a per-material unlit capture: a temporary copy of the source material keeps the original texture/procedural input network, but the active output is replaced with Emission driven by the Principled Base Color. The material is forced opaque and Principled Alpha is deliberately ignored, because this pass isolates albedo rather than coverage/transparency. A white target AOV tags the selected source slot; other faces within the target chart emit black and write a black AOV. Each source material gets its own pair of OpenEXR outputs and a tagged-luxel RGB sample summary.
+
+The new capture hides the cloned imported lights while rendering the unlit materials. It restores all chart polygon material assignments and prior map-light render visibility in a `finally` block. Source materials, original map, Cycles workflows and production lightmap atlas are not changed. The previous known-diffuse and imported-material-under-known-Sun tests and the ordinary restored-light Combined/AOV pass remain separately reported.
+
+### Build and verification
+
+- Version: SLOPGATE `0.21.28`.
+- Source commit: `78c04a61b5223c489f7c7c87d6b72dd9cd96eefa`.
+- Push CI run `46555548441`: success. Python compile, standalone unit tests, version read, Blender folder assembly and upload passed.
+- Artifact: `Quake-Surface-Studio-v0.21.28-Blender-Install`, ID `15442543364`, 360,025 bytes; digest `sha256:40bec069dfd4c7d9fe49921437aac4792b431d13953f6e11b1a055cd8dd16118`.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46555548441/artifacts/15442543364
+- CI package assembly checks `dist/quake_surface_studio/__init__.py` exists before upload.
+- PR CI run `46555556585` was still in progress at the time of this note.
+- Runtime verification: not run by the assistant. The new per-material node-copy, image-sampling and Eevee emission renders still require the user's Blender 5.3 run.
+
+### Next test and reading the result
+
+Run the existing `tests/manual_eevee_chart_capture_probe.py` on E1M1; it now invokes the expanded diagnostics automatically. Compare each slot's **tagged RGB** statistics and EXR against the earlier known-grey baseline. The albedo output ignores source alpha intentionally; therefore it does not validate cutout/transparent coverage. Check the reported original Alpha links and material render method separately. If albedo is dark, investigate image pixel data and colour-space conversion; if albedo looks healthy but direct-light Combined remains dark, inspect Principled lighting inputs/material setup. The ordinary restored-light AOV remains a separate issue and must not be conflated with albedo. Keep all invalid or missing luxels fail-closed and do not write to the production atlas.
