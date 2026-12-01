@@ -929,3 +929,20 @@ Push CI run `46563878476` was in progress when this handoff note was written. Do
 ### Diagnostic build CI completion — commit a2c1e963
 
 Push workflow `46563878476` completed successfully. Job `unittest` passed Python module compilation, all 335 standalone tests, version read, Blender add-on package assembly, and installer artifact upload. The workflow log explicitly checked `test -f dist/quake_surface_studio/__init__.py`. Artifact: `Quake-Surface-Studio-v0.21.28-Blender-Install`, ID `15446412776`, size 362,276 bytes, SHA-256 `cb69755bb5e835683b74ab4a3126ea2fe54c18faccc99c241cd47e7920ae612d`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46563878476/artifacts/15446412776 . This verifies CI/package assembly only; no Blender 5.3 runtime test has been performed for commit a2c1e963.
+
+
+## 2026-12-01 — Clarification: previously identified source of lost static-world light
+
+The project has already identified a concrete photon-stealing mechanism in the earlier Cycles bake investigation: **inline brush models (moving/door/platform/train/secret-door-type bmodels) were being treated as static shadow casters**, blocking light from reaching world-model receivers.
+
+Evidence and implementation history:
+- In the 2026-11-14 user comparison of SLOPGATE Cycles lighting against ericw, the user identified moving brush entities (doors/platforms/etc.) incorrectly occluding light.
+- SLOPGATE 0.21.8 introduced a per-material Light Path shadow-ray transparency variant, but the bake operator replaced every material Surface with a plain Diffuse BSDF, bypassing that display graph during the actual bake.
+- SLOPGATE 0.21.9 added the same shadow-ray policy to the temporary bake material override. The user tested Blender 5.3 and confirmed lighting on movable objects now worked for the tested map.
+- The user later reported secret doors did not receive the same behavior. The handoff then identified the weakness: 0.21.9 used a hard-coded classname whitelist.
+- ericw's actual policy is entity-key based and applies to any inline brush model, independent of classname. World geometry is an occluder by default; inline bmodels do not block lighting rays by default. `_shadow 1` opts into full shadow casting; `_shadow -1` disables it. `_shadowself`, `_shadowworldonly`, and `_switchableshadow` are distinct policies with additional model-aware ray-filter semantics.
+- SLOPGATE 0.21.10 replaced the classname whitelist with `bsp.inline_model_shadow_policy(entity)`, resolving BSP inline model IDs to their owning entities. Current source uses the generic policy; `_shadowself`, `_shadowworldonly` and `_switchableshadow` are detected but conservatively treated as non-blocking until exact source-model/hit-model filtering is implemented.
+
+**Important distinction for the active Eevee chart experiment:** This prior Cycles issue is a known source of static-world light loss, and is a strong suspect for the new low-brightness world-chart capture because the disposable capture scene contains the full BSP geometry, including inline-model faces. But the latest E1M1 chart report does not yet prove that these bmodels are responsible for its low test-Sun brightness. Commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds a test-Sun shadow-off comparison, which can establish whether scene shadows generally cause the dim result. Because that comparison disables all test-Sun shadows, it will not by itself isolate inline bmodels from ordinary world geometry. If the shadow-off result is much brighter, the follow-up should compare full geometry against a disposable capture with inline-model faces excluded as shadow casters while retaining world-model geometry. Do not frame the question as an entirely unknown lighting problem; the established bmodel shadow-policy history must guide the next test.
+
+The known 0.21.9 user confirmation applies to the tested Cycles mover case; it is not proof that all Quake mover classes, special ericw shadow keys, or the new Eevee chart-capture backend are correct. Preserve that boundary.
