@@ -2045,6 +2045,253 @@ def cleanup_capture_scene(state):
                 datablocks.remove(datablock)
 
 
+
+
+def _make_camera_hidden_material(created_materials):
+    """Make non-receiver BSP faces camera-transparent in the disposable bake scene."""
+    material = bpy.data.materials.new("QSS Eevee Bake Camera-Hidden [Temporary]")
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    nodes.clear()
+    transparent = nodes.new("ShaderNodeBsdfTransparent")
+    output = nodes.new("ShaderNodeOutputMaterial")
+    material.node_tree.links.new(transparent.outputs["BSDF"], output.inputs["Surface"])
+    try:
+        material.surface_render_method = "BLENDED"
+    except (AttributeError, TypeError, ValueError):
+        try:
+            material.blend_method = "BLEND"
+        except (AttributeError, TypeError, ValueError):
+            pass
+    created_materials.append(material)
+    return material
+
+
+def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=16.0,
+                      guard_pixels=2, render_samples=64):
+    """Capture all supported receiver charts with Eevee and return an uncommitted atlas.
+
+    Only the current chart is camera-visible; the policy-filtered shadow proxy
+    remains shadow-visible. All rendering happens in disposable scenes. The
+    returned pixel buffer is not written to the production image by this module.
+    """
+    if obj is None or obj.type != "MESH" or obj.get("qss_object_role") != "quake_bsp29":
+        raise RuntimeError("Select the imported SLOPGATE BSP mesh before baking.")
+    image = bpy.data.images.get(obj.get("qss_lightmap_image_name", ""))
+    if image is None:
+        raise RuntimeError("The active map lightmap atlas is missing.")
+    mesh = obj.data
+    has_data = mesh.attributes.get("qss_lm_has_data")
+    world_chart = mesh.attributes.get("qss_lm_world_chart")
+    if (has_data is None or world_chart is None
+            or len(has_data.data) != len(mesh.polygons)
+            or len(world_chart.data) != len(mesh.polygons)):
+        raise RuntimeError("Current lightmap receiver/chart metadata is missing; re-import the BSP.")
+
+    receiver_faces = {
+        index for index, polygon in enumerate(mesh.polygons)
+        if bool(has_data.data[index].value)
+    }
+    unsupported = [
+        index for index in receiver_faces
+        if not bool(world_chart.data[index].value)
+    ]
+    if unsupported:
+        raise RuntimeError(
+            f"Eevee's first bake backend currently supports world-aligned BSP charts only; "
+            f"{len(unsupported)} receiver faces use another projection. No atlas pixels were changed."
+        )
+
+    charts = collect_world_charts(obj)
+    requested = set(int(index) for index in target_face_indices) if target_face_indices is not None else None
+    if requested is not None:
+        charts = [chart for chart in charts if requested.intersection(chart["polygon_indices"])]
+        if not charts:
+            raise RuntimeError("The selected bake scope contains no supported world-aligned lightmap charts.")
+    chart_faces = {index for chart in charts for index in chart["polygon_indices"]}
+    missing_faces = receiver_faces - chart_faces
+    if missing_faces:
+        raise RuntimeError(
+            f"Eevee chart metadata does not cover {len(missing_faces)} receiver faces. "
+            "No atlas pixels were changed."
+        )
+
+    objects = _active_map_objects(obj)
+    if obj not in objects:
+        raise RuntimeError("The BSP mesh is not inside its own active SLOPGATE map collection.")
+    light_objects = [
+        item for item in objects
+        if item.type == "LIGHT" and item.get("qss_light_role") in {
+            "quake_entity_light", "quake_world_sunlight"
+        }
+    ]
+    if not light_objects:
+        raise RuntimeError("No imported Quake lights are available for the Eevee bake.")
+
+    width, height = int(image.size[0]), int(image.size[1])
+    atlas = __import__("array").array("f", [0.0]) * (width * height * 4)
+    if target_face_indices is not None:
+        image.pixels.foreach_get(atlas)
+    else:
+        for offset in range(3, len(atlas), 4):
+            atlas[offset] = 1.0
+
+    resolution = max(1, width // max(1, int(obj.get("qss_lightmap_atlas_size", width))))
+    pixels_per_luxel = max(1, int(obj.get("qss_lightmap_scale", 1)))
+    gutter = max(0, int(obj.get("qss_lightmap_gutter", 0)))
+    block = pixels_per_luxel * resolution
+    if block <= 0:
+        raise RuntimeError("The lightmap atlas has an invalid luxel pixel scale.")
+
+    output_dir = tempfile.mkdtemp(prefix="qss_eevee_lightmap_bake_")
+    captured = 0
+    expected = 0
+    start = time.perf_counter()
+    for chart_index, chart in enumerate(charts, start=1):
+        frame = _make_chart_frame(
+            obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
+        )
+        state = _clone_map_to_capture_scene(
+            context.scene, objects, obj, set(chart["polygon_indices"])
+        )
+        images = []
+        try:
+            scene = state["scene"]
+            capture_obj = state["cloned_objects"][obj]
+            capture_mesh = capture_obj.data
+            proxy = state.get("shadow_policy", {}).get("object")
+            if proxy is None:
+                raise RuntimeError("The Eevee shadow proxy could not be created.")
+
+            # The proxy retains the original opaque source materials for shadows.
+            proxy_mesh = proxy.data
+            proxy_mesh.materials.clear()
+            for material in mesh.materials:
+                proxy_mesh.materials.append(material)
+            for polygon in proxy_mesh.polygons:
+                source_slot = int(polygon.material_index) // 2
+                polygon.material_index = min(
+                    source_slot, max(0, len(mesh.materials) - 1)
+                )
+
+            # In the camera pass, hide every non-receiver BSP face. The proxy
+            # continues to provide real Quake-policy shadows without camera occlusion.
+            camera_hidden = _make_camera_hidden_material(state["materials"])
+            capture_mesh.materials.clear()
+            capture_mesh.materials.append(camera_hidden)
+            target_materials = {}
+            for polygon_index in chart["polygon_indices"]:
+                source_slot = int(mesh.polygons[polygon_index].material_index)
+                if source_slot not in target_materials:
+                    source_material = (
+                        mesh.materials[source_slot]
+                        if 0 <= source_slot < len(mesh.materials) else None
+                    )
+                    if source_material is None:
+                        raise RuntimeError(
+                            f"Receiver face {polygon_index} has no source material."
+                        )
+                    realtime, _info = _make_realtime_material_aov_copy(
+                        source_material, state["materials"]
+                    )
+                    target_materials[source_slot] = len(capture_mesh.materials)
+                    capture_mesh.materials.append(realtime)
+                capture_mesh.polygons[polygon_index].material_index = target_materials[source_slot]
+
+            for light_obj in scene.objects:
+                if light_obj.type == "LIGHT":
+                    light_obj.hide_render = False
+
+            _configure_capture_scene(scene, frame, output_dir, chart_index)
+            try:
+                scene.render.engine = "BLENDER_EEVEE_NEXT"
+            except (TypeError, ValueError):
+                scene.render.engine = "BLENDER_EEVEE"
+            eevee_settings = getattr(scene, "eevee", None)
+            if eevee_settings is not None and hasattr(eevee_settings, "taa_render_samples"):
+                eevee_settings.taa_render_samples = max(16, int(render_samples))
+            camera = _setup_camera(scene, frame, state)
+            view_layer = scene.view_layers[0]
+            aov = view_layer.aovs.add()
+            aov.name = AOV_NAME
+            aov.type = "COLOR"
+            compositor, render_layers, output = _make_compositor(scene, view_layer)
+            state["compositor"] = compositor
+
+            combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
+            mask_path = os.path.join(output_dir, f"chart_{chart_index:04d}_mask.exr")
+            combined = _render_pass(
+                scene, compositor, output, render_layers.outputs["Image"],
+                combined_path, f"QSS Eevee Bake Chart {chart_index:04d}",
+            )
+            mask_socket = render_layers.outputs.get(AOV_NAME)
+            if mask_socket is None:
+                raise RuntimeError(f"Eevee did not expose the {AOV_NAME!r} receiver AOV.")
+            mask = _render_pass(
+                scene, compositor, output, mask_socket, mask_path,
+                f"QSS Eevee Bake Mask {chart_index:04d}",
+            )
+            images.extend((combined, mask))
+
+            valid_samples = _chart_geometry_valid_sample_mask(capture_obj, chart, frame)
+            expected += len(valid_samples)
+            missing_samples = []
+            for sy in range(int(chart["height"])):
+                for sx in range(int(chart["width"])):
+                    if (sx, sy) not in valid_samples:
+                        continue
+                    pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                    mask_rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
+                    rgb = _sample_image_rgb(combined, pixel_x, pixel_y)
+                    if mask_rgb is None or rgb is None or mask_rgb[0] < 0.5:
+                        missing_samples.append((sx, sy))
+                        continue
+                    if not all(math.isfinite(value) for value in rgb):
+                        raise RuntimeError(
+                            f"Eevee returned a non-finite luxel at chart {chart_index}, "
+                            f"sample ({sx}, {sy})."
+                        )
+                    atlas_x = (int(chart["atlas_x"]) + gutter + sx) * block
+                    atlas_top = (int(chart["atlas_y"]) + gutter + sy) * block
+                    if (atlas_x < 0 or atlas_x + block > width
+                            or atlas_top < 0 or atlas_top + block > height):
+                        raise RuntimeError(
+                            f"Chart {chart_index} sample ({sx}, {sy}) lies outside the working atlas."
+                        )
+                    bottom = height - atlas_top - block
+                    for py in range(bottom, bottom + block):
+                        for px in range(atlas_x, atlas_x + block):
+                            offset = (py * width + px) * 4
+                            atlas[offset:offset + 4] = (*rgb, 1.0)
+                    captured += 1
+            if missing_samples:
+                preview = ", ".join(str(item) for item in missing_samples[:8])
+                raise RuntimeError(
+                    f"Eevee could not capture {len(missing_samples)} receiver luxels in chart "
+                    f"{chart_index} (first: {preview}). The production atlas was not modified."
+                )
+        finally:
+            for image_data in images:
+                _remove_image(image_data)
+            cleanup_capture_scene(state)
+
+    if captured != expected or expected <= 0:
+        raise RuntimeError(
+            f"Eevee bake coverage validation failed ({captured}/{expected} receiver luxels)."
+        )
+    return {
+        "pixels": atlas,
+        "width": width,
+        "height": height,
+        "receiver_faces": sorted(chart_faces),
+        "captured_luxels": captured,
+        "expected_luxels": expected,
+        "charts": len(charts),
+        "duration": max(0.0, time.perf_counter() - start),
+        "output_dir": output_dir,
+    }
+
+
 def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, guard_pixels=2):
     """Render actual imported BSP charts without touching the production atlas."""
     if obj is None or obj.type != "MESH" or obj.get("qss_object_role") != "quake_bsp29":
