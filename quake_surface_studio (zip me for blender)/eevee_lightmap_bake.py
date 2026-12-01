@@ -1263,16 +1263,19 @@ def _render_original_material_under_test_sun(
             light_obj.hide_render = True
 
         material_by_slot = {}
+        material_info_by_slot = {}
         for source_slot in source_slots:
             source_material = (
                 source_obj.data.materials[source_slot]
                 if 0 <= source_slot < len(source_obj.data.materials)
                 else None
             )
-            material_by_slot[source_slot] = _make_realtime_material_aov_copy(
+            realtime_material, material_info = _make_realtime_material_aov_copy(
                 source_material, state["materials"]
             )
-            mesh.materials.append(material_by_slot[source_slot])
+            material_by_slot[source_slot] = realtime_material
+            material_info_by_slot[source_slot] = material_info
+            mesh.materials.append(realtime_material)
 
         for index in chart["polygon_indices"]:
             source_slot = int(source_obj.data.polygons[index].material_index)
@@ -1341,6 +1344,7 @@ def _render_original_material_under_test_sun(
             "aov_stats": _image_statistics(mask),
             "tagged_samples": tagged,
             "source_slots": source_slots,
+            "material_info_by_slot": material_info_by_slot,
             "test_light_energy": float(test_light_data.energy),
             "disabled_map_lights": len(original_light_visibility),
         }
@@ -2025,6 +2029,10 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Known diffuse Combined EXR: {known_diffuse['combined_path']}",
                 f"  Known diffuse AOV EXR: {known_diffuse['aov_path']}",
                 f"  Imported materials under known Sun (forced live/diffuse state): source slots={imported_material_control['source_slots']}; test light energy={imported_material_control['test_light_energy']:.3f}; map lights disabled={imported_material_control['disabled_map_lights']}",
+                *[
+                    f"    live slot {slot}: Base Color source={info['base_source']}; Principled={info['principled_node']}; baked Emission disconnected={info['emission_disconnected']}"
+                    for slot, info in sorted(imported_material_control["material_info_by_slot"].items())
+                ],
                 f"  Imported-material test Sun Combined RGB min/mean/max: {imported_material_control['combined_stats']['min_rgb']:.6g} / {imported_material_control['combined_stats']['mean_rgb']:.6g} / {imported_material_control['combined_stats']['max_rgb']:.6g}",
                 f"  Imported-material test Sun AOV RGB min/mean/max: {imported_material_control['aov_stats']['min_rgb']:.6g} / {imported_material_control['aov_stats']['mean_rgb']:.6g} / {imported_material_control['aov_stats']['max_rgb']:.6g}",
                 f"  Imported-material test Sun tagged centres: {imported_material_control['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
