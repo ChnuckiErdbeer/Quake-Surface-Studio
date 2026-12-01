@@ -1,4 +1,14 @@
-# SLOPGATE 0.21.32
+# SLOPGATE 0.21.33
+
+## 0.21.33 — receiver-coverage failure diagnostics for Eevee charts
+
+- When an Eevee chart contains geometry-valid receiver luxels that are not tagged in the capture AOV, the bake now performs a failure-only unlit visibility/AOV render in the disposable capture scene.
+- The failed attempt writes a Blender Text datablock named **QSS Eevee Bake Failure Diagnostics**. It lists every missing luxel, projected and rounded pixel coordinates, distance to the nearest receiver-polygon edge, Combined/AOV values, and the visibility-pass values where available.
+- The report includes render/layout dimensions and diagnostic EXR paths. It distinguishes missing AOV coverage from missing render pixels and geometry-edge proximity.
+- Validation remains fail-closed. No missing sample is filled, ignored, or committed; the production atlas remains untouched.
+- The extra visibility passes run only when coverage validation fails. Successful Eevee bakes retain the existing capture path.
+- Added standalone regression tests for the point-to-polygon-edge distance diagnostic helper. Blender 5.3 runtime validation is still required to interpret the next failed or successful E1M1 run.
+
 
 ## 0.21.32 — opt-in Eevee world-chart lightmap bake
 
