@@ -16145,3 +16145,10 @@ The reported issues were separated by subsystem:
 - Downloaded installer path: \`sandbox:/mnt/data/SLOPGATE-v0.21.3-Blender-Install.zip\`. Local ZIP archive integrity and expected package modules were verified.
 - Interactive Blender 5.3 test of 0.21.3 remains the user's next step. Do not claim nodraw or Cycles bake was runtime-tested here.
 
+
+
+## 2026-12-01 — Eevee actual-map probe follow-up
+
+User ran the latest world-chart capture probe on E1M1 in Blender 5.3.0. Full report: 254 map objects cloned; 2,703 charts; largest chart had 21 faces / 2,301 luxels; all 103 target vertices were in front of and inside the camera frame; face-normal/camera alignment 0.999999997; capture scene had one mesh and 252 render-enabled lights. The target emission/visibility diagnostic rendered non-black (RGB min/mean/max 0 / 0.109237 / 1), but ordinary Combined and AOV outputs were entirely black and 0/2,301 luxel centres were tagged. The production atlas was not modified.
+
+Interpretation: camera/geometry visibility is proven; the real-map source-material/lighting/AOV capture path remains unresolved. Source inspection shows temporary AOV variants preserve the copied source material's surface shader and only add a Shader Output AOV node. Next diagnostic should assign a known opaque diffuse Principled material to target polygons in the disposable scene, add a known test light, capture both Combined and AOV, and report the original target material slot name/policy/node output plus light types/energies. Do not integrate atlas writes until real-map Combined and AOV are valid. No production bake, Cycles, ericw-tools or CPU solver behavior has changed.
