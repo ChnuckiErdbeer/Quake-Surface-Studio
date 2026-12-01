@@ -435,3 +435,9 @@ CI for this commit is pending at time of note; no Blender 5.3 runtime verificati
 - Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46557692986/artifacts/15443998124
 - Package root verified by CI as dist/quake_surface_studio/__init__.py.
 - Runtime verification: not run by assistant; Blender 5.3 manual probe is still required.
+
+## 2026-12-01 — Blender 5.3 tuple/material append fix
+
+User-reported failure on 3772ca2: TypeError from IDMaterials.append() because _render_original_material_under_test_sun() appended the tuple returned by _make_realtime_material_aov_copy(). Fixed in 4d492ea9d705efb16d0d7028c448e2f4cdfbf131 by unpacking (realtime_material, material_info), appending only the Material datablock, retaining metadata for the report. Diagnostic only; source state and production atlas untouched.
+
+CI: run 46559340824 success; compile, standalone tests, version read, package assembly and artifact upload passed. Add-on 0.21.28. Artifact 15445700240, 360829 bytes, sha256:45cf34f85a59f4d5f511feb6d51c1ad7c72c79b510f2859604dd00d7b77e932e. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46559340824/artifacts/15445700240. No assistant-side Blender runtime verification; rerun manual E1M1 probe on Blender 5.3.
