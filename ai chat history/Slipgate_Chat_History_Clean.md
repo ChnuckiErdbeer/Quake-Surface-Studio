@@ -16303,3 +16303,9 @@ Commit 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd routes the actual base texture i
 - Artifact ID 15443998124, size 360,720 bytes; digest sha256:606e372ba250e6b50a8ff450583d1cfab30d905083d3ca00b8b29641cecb6093.
 - Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46557692986/artifacts/15443998124
 - CI confirmed dist/quake_surface_studio/__init__.py in the package. Assistant has not run Blender runtime tests; user validation in Blender 5.3 remains necessary.
+
+## 2026-12-01 — User-reported diagnostic crash and fix
+
+User ran 0.21.28 build commit 3772ca2 and hit Blender 5.3 TypeError: IDMaterials.append expected Material, received tuple. The realtime-material helper returns a material plus metadata; caller had passed both as a single value. Commit 4d492ea9d705efb16d0d7028c448e2f4cdfbf131 now unpacks those return values, appends the Material only, and keeps metadata for the report. No production atlas/source material changes.
+
+Build 0.21.28 CI run 46559340824 passed (compile, standalone tests, version read, package assembly, artifact upload). Artifact 15445700240, size 360829 bytes, sha256:45cf34f85a59f4d5f511feb6d51c1ad7c72c79b510f2859604dd00d7b77e932e. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46559340824/artifacts/15445700240. Blender runtime still requires user validation.
