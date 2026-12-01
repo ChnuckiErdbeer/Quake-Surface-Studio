@@ -1083,3 +1083,14 @@ Exact-head CI for ee131174661de45d4306e5282a4619d07a978a4c:
 
 This verifies source CI and package assembly only. No Blender runtime test has yet been reported for the new visibility-AOV diagnostic in 0.21.29.
 
+
+
+## Current session update — 2026-12-01: 0.21.31 Eevee runtime feedback
+
+- User installed SLOPGATE 0.21.31 in Blender 5.3 on Linux.
+- Two distinct reported exceptions: (1) `can only assign array (not "tuple") to array slice`; (2) latest report: `Eevee could not capture 17 receiver luxels in chart 1`, first coordinates `(0,0), (6,0), (0,1), (0,2), (0,3), (0,4), (0,5), (0,6)`. User confirms production atlas remained unmodified.
+- The 17-sample failure is a capture-coverage validation failure; do not black-fill or partially commit. Need the full chart report to distinguish empty grid positions from emission-visibility/AOV/raster misses.
+- The tuple/array-slice TypeError is separate; obtain full traceback to identify exact assignment before patching.
+- **Critical source audit caveat:** PR #7 head inspected 2026-12-01 is `e840cad9ebcb2fa4625e43652f4a4ca993f3f811`. Current branch `addon.py` expects `bake_world_charts()` to return production atlas fields (`pixels`, dimensions, receiver face list, captured/expected luxels), but the branch's `eevee_lightmap_bake.py` currently has an experimental-probe module header and returns diagnostic report/output paths/counts instead. This source contract mismatch must be resolved and exact installer contents verified before further code edits or packaging. Do not assume the user's installed ZIP exactly matches this branch snapshot.
+- User's updated style preference: accessible, technically sound game-magazine writing for game enthusiasts. Do not use the prior Carmack/Romero persona framing or exaggerated role-play.
+- Detailed dialogue/result appended to `ai chat history/Slipgate_Chat_History_Clean.md` in commit `12e8939012766810a896ba3eb810c21920eac4d6`.
