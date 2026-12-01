@@ -16164,3 +16164,93 @@ Added commit `80765d6261fc83061ef1a7e4ecf63885a0b4ca35` on `feature/eevee-chart-
 User's controlled diffuse test on Blender 5.3 produced nonzero Combined (RGB min/mean/max 0 / 0.308309 / 1.03516) and AOV (0 / 0.297924 / 1) with 798 target centres tagged out of 2,301 rectangular chart positions. The imported-material ordinary capture remained black. Target source materials: slots 7, 21, 48; Principled surface output, RENDER policy, DITHERED render method. This confirms actual-map Combined and Shader AOV work with a controlled material and known Sun. It does not yet identify source shader vs map-light cause. Also note chart rectangle includes empty grid positions; valid receiver luxel centres must be calculated from target polygon coverage before classifying missing samples.
 
 Commit c8842eecc02f71616cf19a3fe1a4361269b571ec adds projected polygon coverage measurement, imported light energy diagnostics, and a copied-source-material AOV render under a known Sun with cloned map lights disabled. It restores temporary assignments and visibility. CI run 46551812753 passed; installer artifact 15442045260. User must run updated probe and return report before deciding imported material adaptation vs light conversion. No production atlas or baker writes yet.
+
+
+## 2026-12-01 — E1M1 imported-material Eevee probe (user report)
+
+### You
+
+> Yeah! I like that character! Keep it and add it to the handoff!
+>
+> Heres the next probe results:
+>
+> ```text
+> SLOPGATE Eevee World-Chart Capture Probe
+> Blender: 5.3.0
+> Engine: Eevee
+> Active map: e1m1.bsp_QSS
+> Map objects cloned: 254
+> Charts available: 2703
+> Charts captured: 1
+> Output directory: /tmp/qss_eevee_chart_capture_x0eaqi8w
+> Production atlas: NOT MODIFIED
+> Color output: 32-bit OpenEXR from compositor
+>
+> Chart 1: model=0 atlas=(314,0)
+>   Faces: 21; face IDs: [1038, 1039, 3419, 3420, 3421, 3460, 3473, 3474, 3484, 3485, 3526, 3535, 3536, 3559, 3560, 5176, 5177, 5178, 5179, 5180, 5181]
+>   Chart grid: 59 x 39 = 2301 luxels
+>   Capture raster: 63 x 43
+>   Camera scale: 25.6032 x 17.4752 Blender units
+>   Source BSP render-hidden: False; capture copy hidden: False
+>   Source BSP viewport-hidden: False; capture copy viewport-hidden: False
+>   Capture scene object count: 257; view-layer object count: 257
+>   Capture scene mesh count: 1; map light count: 252
+>   Capture lights enabled for render after control cleanup: 252
+>   Imported map light energy diagnostics:
+>     POINT: count=224; enabled=224; zero-energy=0; energy min/mean/max=0.379871/254.624/2318.55
+>     SPOT: count=28; enabled=28; zero-energy=20; energy min/mean/max=0/4637.37/18548.4
+>   Receiver polygon coverage: 892/2301 chart grid centres lie inside target polygons
+>   Empty chart rectangle positions: 1409
+>   Original target material slots:
+>     slot 7: name='QSS_007_tech04_1'; texture='tech04_1'; policy=RENDER; render=DITHERED; nodes=7; Surface=ShaderNodeBsdfPrincipled:Principled BSDF
+>     slot 21: name='QSS_021_tech07_2'; texture='tech07_2'; policy=RENDER; render=DITHERED; nodes=7; Surface=ShaderNodeBsdfPrincipled:Principled BSDF
+>     slot 48: name='QSS_048_twall5_3'; texture='twall5_3'; policy=RENDER; render=DITHERED; nodes=7; Surface=ShaderNodeBsdfPrincipled:Principled BSDF
+>   Known diffuse control material: opaque Principled; base=(0.65,0.65,0.65); roughness=1.0; Metallic=0.0; AOV=QSS_ChartTarget=white
+>   Known diffuse test light: SUN; energy=5.000; angle=0.500 degrees
+>   Map lights disabled during known diffuse control: 252
+>   Known diffuse Combined RGB min/mean/max: 0 / 0.308309 / 1.03516
+>   Known diffuse AOV RGB min/mean/max: 0 / 0.297924 / 1
+>   Known diffuse target luxel centres tagged: 798/2301
+>   Known diffuse tagged / geometry-valid centres: 798/892
+>   Imported materials under known Sun: source slots=[7, 21, 48]; test light energy=5.000; map lights disabled=253
+>   Imported-material test Sun Combined RGB min/mean/max: 0 / 0.000492704 / 0.00617218
+>   Imported-material test Sun AOV RGB min/mean/max: 0 / 0.297924 / 1
+>   Imported-material test Sun tagged centres: 798/2301
+>   Imported-material test Sun Combined EXR: /tmp/qss_eevee_chart_capture_x0eaqi8w/chart_001_imported_material_test_sun_combined.exr
+>   Imported-material test Sun AOV EXR: /tmp/qss_eevee_chart_capture_x0eaqi8w/chart_001_imported_material_test_sun_aov.exr
+>   Target polygon vertices: 103; in front of camera: 103; inside frame: 103
+>   Target geometry pixel bounds: (2.000000190248258, 2.000000691075659, 59.99999980975174, 39.999999308924345)
+>   Target geometry camera-Z bounds: (-0.6606440544128418, -0.6606440544128418)
+>   Target face normal dot camera +Z: 0.9999999966886308
+>   Target polygon material indices: [1]
+>   Visibility diagnostic RGB min/mean/max: 0 / 0.109237 / 1
+>   Visibility diagnostic EXR: /tmp/qss_eevee_chart_capture_x0eaqi8w/chart_001_visibility.exr
+>   Sample centres tagged: 0/2301
+>   Missing/occluded/outside samples: 2301
+>   Out-of-bounds samples: 0
+>   Non-finite sample values: 0
+>   Combined RGB min/mean/max: 0 / 0 / 0
+>   AOV RGB min/mean/max: 0 / 0 / 0
+>   Tagged-sample luminance mean: 0
+>   Capture time (two renders): 2.2527 seconds
+>   Combined EXR: /tmp/qss_eevee_chart_capture_x0eaqi8w/chart_001_combined.exr
+>   AOV EXR: /tmp/qss_eevee_chart_capture_x0eaqi8w/chart_001_aov.exr
+>
+> SUMMARY
+> Total expected chart luxels: 2301
+> Total receiver-tagged sample centres: 0
+> Total missing/occluded/outside sample centres: 2301
+> Total non-finite RGB values: 0
+> Total capture time: 3.0405 seconds
+> IMPORTANT: This probe does not write or modify the SLOPGATE lightmap atlas.
+> Missing sample centres are reported, never silently filled with black.
+> ```
+
+### Assistant — interpretation
+
+- The projected polygon test estimates 892 receiver-valid centres; 1,409 of the 2,301 rectangular chart positions are simply empty chart space.
+- The known diffuse AOV tags 798 centres, or 89.5% of the geometry-valid estimate. The remaining 94 projected-polygon centres are unresolved raster/sample-centre coverage, not automatically occlusion.
+- The imported-material AOV also tags 798 centres under a known Sun. This supersedes the earlier hypothesis that the copied imported-material AOV itself was broken.
+- The imported-material Combined output under that same known Sun is nonzero but extremely dim: mean 0.000492704 versus 0.308309 for the flat grey control (about 626 times lower). Because the cloned map lights were disabled for this test, their energy conversion is not the cause of this particular dim result. Source material texture/albedo, node inputs, alpha, colour space or other shader settings are now the leading investigation.
+- The restored ordinary capture still reports 0 Combined and 0 AOV, so that path remains a separate unresolved issue. The map-light inventory has 224 enabled POINT lights and 28 enabled SPOT lights, 20 of the latter at zero energy; do not assume all imported lights are healthy merely because they are enabled.
+- The production atlas was not modified. No runtime claims beyond the user's supplied Blender 5.3 report.
