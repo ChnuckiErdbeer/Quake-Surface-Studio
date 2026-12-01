@@ -323,3 +323,23 @@ The actual-map probe now adds a controlled diagnostic after the existing emissio
 The report now includes source target material slot name, `qss_texture_name`, `qss_surface_policy`, render/blend mode, node count and active Material Output Surface link; number of map lights; controlled Sun parameters; known diffuse Combined/AOV image statistics; and tagged sample count. Temporary material assignment is restored in a `finally` block; cloned map light visibility is restored; the test light is disabled before ordinary capture continues. The production atlas and original map materials/lights are not modified.
 
 This is diagnostic instrumentation only. It does not fix or integrate Eevee baking. No Blender runtime result or CI result is claimed until the corresponding workflow completes and the user runs the probe in Blender 5.3. Next action: inspect CI and ask the user to run the updated probe; interpret known diffuse Combined and AOV independently from the imported-material Combined/AOV outputs.
+
+
+## 2026-12-01 — controlled imported-material / light diagnostic added
+
+Code commit: `c8842eecc02f71616cf19a3fe1a4361269b571ec` on `feature/eevee-chart-lightmap-bake`.
+
+The user’s prior E1M1 Blender 5.3 run showed the known opaque Principled control under a known Sun produced nonzero Combined output (RGB min/mean/max 0 / 0.308309 / 1.03516) and nonzero AOV output (0 / 0.297924 / 1), with 798 target luxel centres tagged out of the 2,301-cell rectangular chart grid. The imported material / original map-light capture remained black. The original target chart uses material slots 7, 21 and 48; all are Principled outputs, policy RENDER, render DITHERED. This proves the Eevee Combined and Shader AOV paths work with a controlled material on actual map geometry, but does not yet prove imported source material compatibility or identify whether map lights contribute usable illumination.
+
+Important sampling nuance: the 2,301 chart grid positions are the rectangular chart extent, not necessarily 2,301 receiver-surface positions. New diagnostics project target polygon boundaries into capture pixels and count grid centres lying inside at least one target polygon. Therefore report total rectangular cells separately from receiver-valid centres; empty chart rectangle cells must not be classified as occluded or missing receiver samples. The known diffuse AOV tagged count (798) must be compared to this geometry-valid count on the next run.
+
+New probe controls in commit c8842ee:
+- reports imported map light type/count/enabled and energy min/mean/max/zero-energy statistics;
+- computes receiver-valid luxel centres by projected point-in-polygon testing;
+- copies each actual source material used by the target chart, preserving its surface graph, adds a white target Shader AOV, and renders it under a known Sun while all cloned map lights are disabled;
+- reports the imported-material-under-known-Sun Combined and AOV EXR statistics and tagged sample centres.
+- restores polygon material assignments and map-light visibility in `finally`; all operations remain in the temporary scene.
+
+CI run `46551812753` completed successfully: compile, standalone tests, version read, package assembly and installer upload all passed. Artifact ID `15442045260`, artifact digest `sha256:9630361e7a5ebf56e00d384d5d6e121cde2b2004d1cb74adbb0b53eb29a3d033`, installer download page: `https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46551812753/artifacts/15442045260`. Artifact is labeled 0.21.28 but is experimental branch content.
+
+Next required user runtime test: install this artifact, rerun `manual_eevee_chart_capture_probe.py` on E1M1 in Blender 5.3, and return the report. Compare geometry-valid centres with known diffuse AOV tagged centres, then compare imported-material-under-known-Sun Combined/AOV against the known diffuse control. Only then decide whether imported material adaptation or light conversion is the necessary capture fix. No atlas integration, production bake path, Cycles changes, external ericw-tools changes, or internal CPU solver removal have been made.
