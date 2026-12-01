@@ -2,12 +2,12 @@
 
 ## Current development build
 
-SLOPGATE **0.21.21** — BSP29 lighting investigation build.
+SLOPGATE **0.21.32** — Blender 5.3 BSP29 lighting and lightmap development build.
 
-This candidate fixes Blender 5.3 light-node handling. Blender creates a default light-node setup automatically, and SLOPGATE previously treated that untouched setup as if the user had customized it. It therefore skipped installing the Quake-style Cycles falloff correction, leaving delay-0 and delay-5 lights much brighter near their sources than ericw's intended curves.
+The current feature branch is `feature/eevee-chart-lightmap-bake`. It retains the existing Cycles bake and Quake Direct solver, and adds an opt-in Eevee backend for direct-light/shadow capture on supported world-aligned BSP lightmap charts.
 
-SLOPGATE now recognizes only Blender's untouched default light graph as safe to replace. It installs the Quake delay-0 linear and delay-5 soft inverse-square corrections, while preserving genuinely customized light-node graphs. The distance calculation also uses a guarded reciprocal and bounded values to avoid invalid math at extreme distances.
+The Eevee path renders in disposable scenes, validates receiver coverage, and returns an uncommitted atlas buffer. The production atlas is changed only after validation succeeds. The current backend is limited to world-aligned charts and does not include diffuse global illumination.
 
-The e1m1 one-luxel bake failure is **not yet confirmed fixed**. This candidate is the first one intended to exercise the actual Quake Cycles falloff graphs on Blender 5.3; the earlier 0.21.20 native-falloff test did not isolate the graph behavior for already-imported lights. We still need a Blender 5.3 runtime bake to confirm the result.
+The 0.21.32 source passed Python compilation, **339 standalone tests**, Blender add-on package assembly, and installer upload in GitHub Actions. This does not substitute for an actual Blender 5.3 Eevee bake or game-engine validation. A 0.21.31 user test reported 17 uncaptured receiver luxels in chart 1; the 0.21.32 float-array write fix is separate, and a fresh 0.21.32 Blender test is still required to establish whether receiver coverage now passes.
 
-The world-aligned coplanar lightmap charts, detached-face local-texture export correction, classic BSP29 seam handling, HDR calibration and large-map sampling improvements are retained. Automated tests and package assembly run in GitHub Actions; CI does not replace Blender 5.3 bake or Ironwail runtime testing.
+See [the add-on README](quake_surface_studio%20%28zip%20me%20for%20blender%29/README.md) for versioned technical notes and [the SLOPGATE AI handoff](ai%20chat%20history/SLOPGATE_AI_Handoff.md) for current engineering context, runtime evidence, verification boundaries, and next test priorities.
