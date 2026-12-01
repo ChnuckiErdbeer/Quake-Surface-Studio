@@ -343,3 +343,33 @@ New probe controls in commit c8842ee:
 CI run `46551812753` completed successfully: compile, standalone tests, version read, package assembly and installer upload all passed. Artifact ID `15442045260`, artifact digest `sha256:9630361e7a5ebf56e00d384d5d6e121cde2b2004d1cb74adbb0b53eb29a3d033`, installer download page: `https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46551812753/artifacts/15442045260`. Artifact is labeled 0.21.28 but is experimental branch content.
 
 Next required user runtime test: install this artifact, rerun `manual_eevee_chart_capture_probe.py` on E1M1 in Blender 5.3, and return the report. Compare geometry-valid centres with known diffuse AOV tagged centres, then compare imported-material-under-known-Sun Combined/AOV against the known diffuse control. Only then decide whether imported material adaptation or light conversion is the necessary capture fix. No atlas integration, production bake path, Cycles changes, external ericw-tools changes, or internal CPU solver removal have been made.
+
+
+## 2026-12-01 — E1M1 imported-material probe result (Blender 5.3.0)
+
+### User runtime result
+
+The user ran commit `c8842eecc02f71616cf19a3fe1a4361269b571ec` on `e1m1.bsp_QSS` in Blender 5.3.0. The largest chart had 21 faces and a 59×39 grid (2,301 rectangular chart positions), captured at 63×43 pixels. The scene cloned 254 map objects; 2,703 charts were available. Production atlas was not modified; outputs were 32-bit OpenEXR.
+
+- Geometry coverage estimate: **892/2,301** grid centres lie inside projected target polygons; **1,409** positions are empty chart rectangle space.
+- Known diffuse control under a test Sun: Combined RGB min/mean/max **0 / 0.308309 / 1.03516**; AOV **0 / 0.297924 / 1**; **798/2,301** centres tagged. That is **798/892 (89.5%)** of the geometry-valid estimate. The remaining 94 projected-polygon centres are not yet explained; investigate raster/sample-centre alignment, polygon-edge coverage, overlaps and occlusion before treating the estimate as exact raster coverage.
+- The three target source materials were slots 7, 21 and 48: `QSS_007_tech04_1`, `QSS_021_tech07_2`, and `QSS_048_twall5_3`. All report `qss_surface_policy=RENDER`, `render_method=DITHERED`, seven nodes and a Principled BSDF connected to Material Output.
+- Imported materials copied from those slots and rendered under a known Sun, with the cloned map lights disabled, produced Combined RGB min/mean/max **0 / 0.000492704 / 0.00617218**. Their AOV produced **0 / 0.297924 / 1** and tagged the same **798/2,301** centres.
+- The ordinary capture with the imported map-light setup restored still produced Combined and AOV RGB **0 / 0 / 0**, with 0 centres tagged. The map-light inventory reported 224 POINT lights (all enabled, energy 0.379871/254.624/2318.55 min/mean/max) and 28 SPOT lights (all enabled; 20 zero-energy; energy 0/4637.37/18548.4). The imported-material controlled test reports 253 map/test lights disabled while its known Sun is used.
+- All 103 target vertices were in front of and inside the camera frame; projected bounds were approximately (2,2)–(60,40), and target face normal alignment with camera +Z was 0.999999997. Capture scene had one mesh and 252 imported map lights. The visibility/emission diagnostic remained non-black (0 / 0.109237 / 1).
+
+### Interpretation — what this proves
+
+1. **Chart framing and target geometry are sound for this chart.** The camera sees the target mesh, and the controlled diffuse material reaches 798 sample centres.
+2. **The target-face AOV is working on the copied imported materials too.** The imported-material-under-Sun AOV statistics and tagged count match the known diffuse control. The earlier conclusion that the imported-material AOV path itself was wholly broken is superseded by this result.
+3. **The imported material surface shading is the current primary suspect.** With map lights disabled and a known Sun present, copied imported materials return nonzero but extremely dim Combined output: mean 0.000492704 versus 0.308309 for the known diffuse control (about 626× lower mean across the capture image). This isolates the near-black result from the imported map lights. It does not yet identify whether the cause is texture/base-colour values, image colour-space interpretation, Principled inputs, alpha/transparency, normals, or another source-material graph property.
+4. **The original 0/0/0 capture is a second problem to keep separate.** With the imported map-light setup restored, its normal Combined/AOV pass remains black. The known-Sun comparison says the copied material path can emit a valid AOV and a very dim Combined image, but does not yet explain why the ordinary pass loses the target AOV entirely. Check the original capture render state/AOV routing and restored light/world configuration independently.
+5. The 1,409 empty rectangle positions are not failed receiver luxels. The geometry-based 892 count is a projected polygon estimate, while 798 is the measured raster/AOV sample count. Do not silently fill either the 1,409 empty positions or the 94 estimate-versus-raster discrepancy as black lighting.
+
+### Next probe — isolate material albedo from lighting
+
+Inspect the three source node trees and report for each texture/image node: image datablock and missing-image status, image colour space, interpolation, UV input/link, and representative pixel/value range where safely measurable. Report Principled Base Color source/link and scalar inputs (Metallic, Roughness, Alpha, IOR/coat as relevant), plus any alpha/transparency links and material surface/blend settings. In the disposable scene, render a target-material **unlit/emission diagnostic driven by the imported material's evaluated Base Color/albedo** (not a replacement flat colour), with a matching AOV; compare it with the known-grey control. Also capture a simple per-material flat/emission result for slots 7, 21 and 48 so one bad material cannot hide the others.
+
+Keep the original scene, source materials, imported lights and production atlas untouched. Continue to fail closed on invalid/missing receiver samples. Do not integrate atlas writes yet. The ordinary restored-light capture should remain a separately reported diagnostic so material albedo and original map-light/AOV routing are not conflated.
+
+The user asked to retain the current communication character: clear Quake-engineering analysis delivered with friendly gaming-magazine energy. Keep that voice in explanations and handoff updates.
