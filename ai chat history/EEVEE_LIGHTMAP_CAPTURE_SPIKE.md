@@ -449,3 +449,42 @@ User's Blender 5.3 report (preview mode `source`) confirms target faces use sour
 Ordinary instrumented capture remains entirely black and reports target material indices [1], inconsistent with source slots 7/21/48. Root cause found in `_instrument_mesh_object()`: it cleared duplicate mesh material slots before reading polygon material_index values. Slot removal can reset/clamp indices, collapsing all faces to source slot 0. Commit `2e184560fc27a6eacc3559f8fb699746c3270d8e` now snapshots all polygon indices before clearing slots, then maps saved source indices to temporary AOV variants. Adds a slot audit (all-face and target-face counts by original slot, plus source→target variant map) to the report. Source BSP/materials and production atlas remain untouched.
 
 CI: push run 46561404375 passed compile, standalone tests, version read, package assembly and artifact upload. Add-on 0.21.28. Artifact 15445782429; 361470 bytes; sha256:bbb09cb7fa7c73455fbea5db5e754c99b67afbc886d2631da1864f53ab503cf9. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46561404375/artifacts/15445782429. Package root verified as quake_surface_studio/__init__.py. Assistant has not run Blender runtime validation; user must rerun the E1M1 probe.
+
+
+## 2026-12-01 — E1M1 material-slot remap fix confirmed by Blender 5.3
+
+### User runtime result
+
+User ran the slot-remap diagnostic on Blender 5.3.0, active map `e1m1.bsp_QSS.001`, preview mode `source`. The 21 target faces use original source material slots 7, 21 and 48 (16, 2 and 3 target faces respectively). The diagnostic now reports target polygon indices `[15, 43, 97]` and mapping `{'21': 43, '48': 97, '7': 15}`. This confirms that the earlier slot collapse to material index [1] is fixed in the disposable capture mesh.
+
+The chart is 59×39=2,301 rectangular positions. Projected point-in-polygon geometry estimate remains 892 receiver centres; 1,409 are empty chart-rectangle positions. The known-grey AOV tags 798 centres (798/892 of the geometric estimate). The ordinary instrumented capture now also tags 798/2,301, reports 1,503 untagged/occluded/outside positions, and has nonzero Combined RGB (min/mean/max 0 / 0.00282889 / 0.0241241) and AOV RGB (0 / 0.297924 / 1). The old all-black ordinary Combined/AOV result is resolved for this chart by the slot-remap fix.
+
+### Material interpretation and revised brightness diagnosis
+
+The source texture and lightmap graph is consistent with the earlier source inspection: each base texture image Color feeds `Mix (Legacy).Color1`; each lightmap Color feeds `Color2`. Principled Base Color remains intentionally unlinked/black in source/baked preview mode; it is not the base albedo channel.
+
+The temporary live/diffuse material copies under the known Sun now produce Combined mean 0.00233743 and max 0.0241241, while the known-grey control produces mean 0.00236574 and max 0.0241241. These whole-image means are now very similar. This supersedes the earlier pre-slot-fix 626× darkness comparison; that comparison was confounded by broken source-slot mapping and should not be used to diagnose imported material albedo.
+
+The known-grey control itself is much dimmer than the earlier pre-slot-fix run (mean 0.00236574 here vs 0.308309 previously). A plausible explanation is that the corrected slot mapping restores the real map's non-target surfaces and they now correctly participate in visibility/shadowing. This is only a hypothesis: the report does not yet isolate direct shadowing, Sun orientation/energy, surface normals or other Eevee light settings. Whole-image statistics include the empty chart region and should not be interpreted as mean receiver luxel brightness.
+
+Per-slot unlit base texture captures: slot 7 tags 306 centres, tagged RGB mean 0.024968; slot 21 tags 0, mean 0; slot 48 tags 430, mean 0.0109611. The zero tagged count for slot 21 does not prove its image data is black; it can be a sampling/visibility outcome. The ordinary capture now tags 798 total, matching the known-grey AOV count.
+
+Imported map light inventory: 224 POINT lights, all render-enabled, energy min/mean/max 0.379871/254.624/2318.55; 28 SPOT lights, all enabled, 20 zero-energy, energy min/mean/max 0/4637.37/18548.4. The known-Sun controls disable all imported map lights, so map-light conversion is not part of those controlled comparisons.
+
+### Next diagnostic implementation
+
+Commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` extends the probe with:
+- `_tagged_luxel_rgb_statistics()`: samples RGB and luminance only where the target AOV mask tags a chart luxel; reports tagged count and min/mean/max RGB/luminance, non-finite and out-of-bounds counts.
+- A second known-grey control render with the same test Sun but `Light.use_shadow=False`. It reuses the same scene, geometry, material and target AOV; only the Sun shadow toggle changes. The original `use_shadow` value is restored in a `finally` block.
+- Report lines for shadow-on and shadow-off full-image statistics and shadow-off tagged-centre luminance, plus the number of projected geometry-valid centres not tagged by the normal capture.
+- More accurate wording for total diagnostic capture time (the probe performs several passes, not just two).
+
+The purpose is to distinguish map-geometry shadowing from low Sun energy/orientation or another Eevee lighting issue. Compare the **tagged-centre luminance**, not just full-image means. If the no-shadow pass becomes much brighter, geometry shadows/occlusion are the leading cause. If it stays equally dim, investigate the test Sun direction/energy, normal orientation and Eevee light settings. No production atlas modification or bake integration is made.
+
+### CI and runtime status
+
+- Source commit: `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73`.
+- Push workflow: `46563878476`, still in progress at the time this note was written.
+- Installer artifact and checksum: not yet available/verified.
+- Blender runtime test: not yet run by the user for this commit.
+- Production atlas: not modified by the reported probe.
