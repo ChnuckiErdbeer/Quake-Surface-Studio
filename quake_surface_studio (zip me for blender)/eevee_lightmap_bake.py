@@ -650,16 +650,22 @@ def _material_shader_diagnostic_lines(material, slot):
             if pixel_stats.get("available")
             else f"pixel sample unavailable: {pixel_stats.get('reason', 'unknown')}"
         )
+        color_output = node.outputs.get("Color")
+        color_targets = [
+            f"{link.to_node.name}.{link.to_socket.name}"
+            for link in color_output.links
+        ] if color_output is not None else []
         lines.append(
-            f"      Image node {node.name!r}: image={image.name!r}; "
-            f"size={tuple(int(value) for value in image.size)}; "
+            f"      Image node {node.name!r}: role={str(node.get('qss_role', '<unset>'))!r}; "
+            f"image={image.name!r}; size={tuple(int(value) for value in image.size)}; "
             f"source={image.source}; colorspace={image.colorspace_settings.name!r}; "
             f"alpha_mode={getattr(image, 'alpha_mode', '<unknown>')}; "
             f"packed={packed}; file_exists={exists}; filepath={raw_path!r}"
         )
         lines.append(
             f"        interpolation={node.interpolation}; projection={node.projection}; "
-            f"extension={node.extension}; Vector={vector_source}; {pixel_summary}"
+            f"extension={node.extension}; Vector={vector_source}; "
+            f"Color outputs linked to={color_targets}; {pixel_summary}"
         )
     return lines
 
@@ -701,8 +707,46 @@ def _make_constant_emission_aov_material(name, emission_color, aov_value, create
     return material
 
 
+def _find_source_base_texture_node(material):
+    """Find the imported Quake albedo Image Texture, never the lightmap node."""
+    if material is None or not material.use_nodes or material.node_tree is None:
+        return None
+    image_nodes = [
+        node for node in material.node_tree.nodes
+        if node.type == "TEX_IMAGE" and node.image is not None
+    ]
+    for node in image_nodes:
+        if str(node.get("qss_role", "")).lower() == "base_texture":
+            return node
+    for node in image_nodes:
+        if str(node.get("qss_role", "")).lower() != "lightmap":
+            return node
+    for node in image_nodes:
+        if str(getattr(node.image, "name", "")).startswith("QSS_TEX_"):
+            return node
+    return None
+
+
+def _find_surface_principled(material):
+    """Return the Principled BSDF that feeds the active Material Output."""
+    if material is None or not material.use_nodes or material.node_tree is None:
+        return None
+    nodes = material.node_tree.nodes
+    output = next(
+        (node for node in nodes if node.type == "OUTPUT_MATERIAL" and node.is_active_output),
+        None,
+    )
+    if output is None:
+        output = next((node for node in nodes if node.type == "OUTPUT_MATERIAL"), None)
+    links = list(output.inputs["Surface"].links) if output is not None else []
+    if links and links[0].from_node.type == "BSDF_PRINCIPLED":
+        return links[0].from_node
+    principled_nodes = [node for node in nodes if node.type == "BSDF_PRINCIPLED"]
+    return principled_nodes[0] if len(principled_nodes) == 1 else None
+
+
 def _make_albedo_emission_aov_material(source_material, slot, created_materials):
-    """Copy a source graph, route its Principled Base Color to unlit emission, ignore alpha."""
+    """Copy a source graph and route its actual Quake base-texture image to unlit emission."""
     if source_material is None:
         raise RuntimeError("source material slot is empty")
     material = source_material.copy()
@@ -713,10 +757,7 @@ def _make_albedo_emission_aov_material(source_material, slot, created_materials)
         raise RuntimeError("source material has no node tree")
     nodes = tree.nodes
     output = next(
-        (
-            node for node in nodes
-            if node.type == "OUTPUT_MATERIAL" and node.is_active_output
-        ),
+        (node for node in nodes if node.type == "OUTPUT_MATERIAL" and node.is_active_output),
         None,
     )
     if output is None:
@@ -724,40 +765,40 @@ def _make_albedo_emission_aov_material(source_material, slot, created_materials)
     if output is None:
         output = nodes.new("ShaderNodeOutputMaterial")
 
-    surface_links = list(output.inputs["Surface"].links)
-    surface_node = surface_links[0].from_node if surface_links else None
-    if surface_node is not None and surface_node.type == "BSDF_PRINCIPLED":
-        principled = surface_node
-    else:
-        principled_nodes = [node for node in nodes if node.type == "BSDF_PRINCIPLED"]
-        if len(principled_nodes) != 1:
-            raise RuntimeError(
-                "could not identify one Principled BSDF feeding the active Material Output"
-            )
-        principled = principled_nodes[0]
-
-    base_color = principled.inputs.get("Base Color")
-    if base_color is None:
-        raise RuntimeError("Principled BSDF has no Base Color input")
-    base_links = list(base_color.links)
+    principled = _find_surface_principled(material)
+    base_texture = _find_source_base_texture_node(material)
     emission = nodes.new("ShaderNodeEmission")
-    emission.name = f"QSS Slot {slot} Albedo Emission"
+    emission.name = f"QSS Slot {slot} Base Texture Emission"
     emission.inputs["Strength"].default_value = 1.0
-    if base_links:
-        # Preserve the source texture/procedural network and only redirect its
-        # evaluated Base Color output into an unlit shader.
-        tree.links.new(base_links[0].from_socket, emission.inputs["Color"])
-        base_source = _socket_source_text(base_color)
+
+    if base_texture is not None and base_texture.outputs.get("Color") is not None:
+        tree.links.new(base_texture.outputs["Color"], emission.inputs["Color"])
+        albedo_source = (
+            f"Image Texture {base_texture.name!r} image={base_texture.image.name!r}; "
+            f"role={str(base_texture.get('qss_role', '<unset>'))!r}; "
+            f"colorspace={base_texture.image.colorspace_settings.name!r}"
+        )
+    elif principled is not None and principled.inputs.get("Base Color") is not None:
+        base_color = principled.inputs["Base Color"]
+        links = list(base_color.links)
+        if links:
+            tree.links.new(links[0].from_socket, emission.inputs["Color"])
+            albedo_source = f"Principled Base Color graph: {_socket_source_text(base_color)}"
+        else:
+            emission.inputs["Color"].default_value = base_color.default_value
+            albedo_source = (
+                f"no base texture node; unlinked Principled Base Color "
+                f"default={_socket_value_text(base_color)}"
+            )
     else:
-        emission.inputs["Color"].default_value = base_color.default_value
-        base_source = f"unlinked Principled Base Color default={_socket_value_text(base_color)}"
+        raise RuntimeError("could not locate a Quake base texture or Principled Base Color source")
 
     for link in list(output.inputs["Surface"].links):
         tree.links.remove(link)
     tree.links.new(emission.outputs["Emission"], output.inputs["Surface"])
 
-    # This diagnostic intentionally isolates albedo: source Alpha is reported
-    # separately but does not discard pixels in the albedo-only measurement.
+    # Albedo-only pass intentionally ignores Quake cutout alpha; coverage is
+    # reported separately from this colour diagnostic.
     try:
         material.surface_render_method = "OPAQUE"
     except (AttributeError, TypeError, ValueError):
@@ -774,9 +815,63 @@ def _make_albedo_emission_aov_material(source_material, slot, created_materials)
     tree.update_tag()
     created_materials.append(material)
     return material, {
-        "base_color_source": base_source,
-        "principled_node": principled.name,
+        "albedo_source": albedo_source,
+        "principled_node": principled.name if principled is not None else "<none>",
         "alpha_ignored": True,
+    }
+
+
+def _make_realtime_material_aov_copy(source_material, created_materials):
+    """Copy a Quake material into the actual diffuse/live-preview shader state."""
+    if source_material is None:
+        raise RuntimeError("source material slot is empty")
+    material = source_material.copy()
+    material.name = f"{source_material.name}_QSS_REALTIME_TEST"
+    material.use_nodes = True
+    tree = material.node_tree
+    if tree is None:
+        raise RuntimeError("source material has no node tree")
+    nodes = tree.nodes
+    links = tree.links
+    principled = _find_surface_principled(material)
+    if principled is None:
+        raise RuntimeError("could not identify the active Principled BSDF")
+    base_socket = principled.inputs.get("Base Color")
+    if base_socket is None:
+        raise RuntimeError("Principled BSDF has no Base Color socket")
+    base_texture = _find_source_base_texture_node(material)
+    for link in list(base_socket.links):
+        links.remove(link)
+    if base_texture is not None and base_texture.outputs.get("Color") is not None:
+        links.new(base_texture.outputs["Color"], base_socket)
+        base_source = (
+            f"Image Texture {base_texture.name!r} image={base_texture.image.name!r}; "
+            f"colorspace={base_texture.image.colorspace_settings.name!r}"
+        )
+    else:
+        base_socket.default_value = (1.0, 1.0, 1.0, 1.0)
+        base_source = "no base texture found; white fallback"
+    emission_socket = principled.inputs.get("Emission Color") or principled.inputs.get("Emission")
+    if emission_socket is not None:
+        for link in list(emission_socket.links):
+            links.remove(link)
+        try:
+            emission_socket.default_value = (0.0, 0.0, 0.0, 1.0)
+        except (AttributeError, TypeError, ValueError):
+            pass
+    strength = principled.inputs.get("Emission Strength")
+    if strength is not None:
+        strength.default_value = 0.0
+    aov = nodes.new("ShaderNodeOutputAOV")
+    aov.name = "QSS Realtime Material Target AOV"
+    aov.aov_name = AOV_NAME
+    aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    tree.update_tag()
+    created_materials.append(material)
+    return material, {
+        "base_source": base_source,
+        "principled_node": principled.name,
+        "emission_disconnected": True,
     }
 
 
@@ -1174,7 +1269,7 @@ def _render_original_material_under_test_sun(
                 if 0 <= source_slot < len(source_obj.data.materials)
                 else None
             )
-            material_by_slot[source_slot] = _make_original_material_aov_copy(
+            material_by_slot[source_slot] = _make_realtime_material_aov_copy(
                 source_material, state["materials"]
             )
             mesh.materials.append(material_by_slot[source_slot])
@@ -1745,6 +1840,7 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
         f"Blender: {bpy.app.version_string}",
         f"Engine: Eevee",
         f"Active map: {obj.name}",
+        f"Current SLOPGATE preview mode: {str(obj.get('qss_preview_mode', 'source'))}",
         f"Map objects cloned: {len(objects)}",
         f"Charts available: {len(charts)}",
         f"Charts captured: {len(selected_charts)}",
@@ -1928,7 +2024,7 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Known diffuse tagged / geometry-valid centres: {known_diffuse['tagged_samples']}/{len(geometry_valid_samples)}",
                 f"  Known diffuse Combined EXR: {known_diffuse['combined_path']}",
                 f"  Known diffuse AOV EXR: {known_diffuse['aov_path']}",
-                f"  Imported materials under known Sun: source slots={imported_material_control['source_slots']}; test light energy={imported_material_control['test_light_energy']:.3f}; map lights disabled={imported_material_control['disabled_map_lights']}",
+                f"  Imported materials under known Sun (forced live/diffuse state): source slots={imported_material_control['source_slots']}; test light energy={imported_material_control['test_light_energy']:.3f}; map lights disabled={imported_material_control['disabled_map_lights']}",
                 f"  Imported-material test Sun Combined RGB min/mean/max: {imported_material_control['combined_stats']['min_rgb']:.6g} / {imported_material_control['combined_stats']['mean_rgb']:.6g} / {imported_material_control['combined_stats']['max_rgb']:.6g}",
                 f"  Imported-material test Sun AOV RGB min/mean/max: {imported_material_control['aov_stats']['min_rgb']:.6g} / {imported_material_control['aov_stats']['mean_rgb']:.6g} / {imported_material_control['aov_stats']['max_rgb']:.6g}",
                 f"  Imported-material test Sun tagged centres: {imported_material_control['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
@@ -1944,7 +2040,7 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                     if "error" in item
                     else (
                         f"    slot {item['slot']} ({item['material_name']}): "
-                        f"Base Color source={item['material_info']['base_color_source']}; "
+                        f"albedo source={item['material_info']['albedo_source']}; "
                         f"tagged centres={item['tagged_rgb']['samples']}/{int(chart['width']) * int(chart['height'])}; "
                         f"tagged RGB min/mean/max={item['tagged_rgb']['min_rgb']:.6g}/"
                         f"{item['tagged_rgb']['mean_rgb']:.6g}/{item['tagged_rgb']['max_rgb']:.6g}; "
