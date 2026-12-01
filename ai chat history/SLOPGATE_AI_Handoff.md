@@ -1,6 +1,6 @@
 # SLOPGATE — AI Project Handoff
 
-**Last reviewed:** 2026-11-13  
+**Last reviewed:** 2026-12-01  
 **Purpose:** A compact, maintained project and collaboration brief for future assistant sessions. This is an editorial summary, not a verbatim record.
 
 ## Read this first
@@ -1029,3 +1029,34 @@ The first CI run for receiver-face exclusion failed one new standalone test beca
 The shadow proxy's current-chart receiver-face exclusion is included in source commit `893b12fcd4528174a012a51d76a948e1556743e7`; the final test correction is commit `5d1ae458f698382d598c781f1fff75a7f0169089`. The two exact-head GitHub Actions runs `46567957992` (push) and `46567952389` (PR) both succeeded. Each ran Python compilation, **339 standalone tests**, add-on version read, package assembly and artifact upload. The workflow explicitly checked `dist/quake_surface_studio/__init__.py`.
 
 Installer: `Quake-Surface-Studio-v0.21.28-Blender-Install`, artifact ID `15448328365`, size 364,898 bytes, SHA-256 `89576338ddfcbe3c9c183a8e24afce3c25e1358ed6dada2647d30563d86bcd95`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46567957992/artifacts/15448328365 . This is CI/package verification only; the user must still run this build in Blender 5.3. The earlier failed CI runs for the first receiver-exclusion test were caused by an incorrect expected diagnostic category count and produced no install artifact; the test was corrected and both subsequent exact-head runs passed.
+
+## 2026-12-01 — Eevee receiver self-shadow exclusion confirmed on E1M1 chart 1
+
+### User Blender 5.3.0 runtime report
+
+The follow-up E1M1 probe reports that the current chart's receiver faces are now excluded from the temporary shadow proxy:
+- Chart 1 has 21 target faces; **21 receiver faces excluded** from the proxy.
+- Proxy retains 6,127 faces; 457 inline-model faces are excluded by ericw policy.
+- Only BSP model 0 (world geometry) remains eligible to cast shadows; no unmapped inline model IDs.
+- The production atlas was not modified; all 32-bit EXR captures remained diagnostic outputs.
+- The capture still tags 798/2,301 chart centres. Geometry projection estimates 892 valid centres, leaving **94 projected geometry-valid centres not tagged**. The other 1,409 positions are empty space inside the rectangular chart grid, not failed samples.
+- No out-of-bounds or non-finite samples were reported.
+
+The known opaque diffuse control now reports tagged-centre mean luminance **0.944983 with shadows enabled**, compared with **0.984453 with shadows disabled**. The shadow-on result is therefore close to the no-shadow result (about a 4% mean reduction), unlike the earlier near-black shadow-on capture. This confirms the receiver-face self-shadow diagnosis for this chart. The minimum shadow-on tagged luminance is still 0, so a small number of samples may remain fully occluded; the mean does not imply that every luxel is lit.
+
+The report did not include the source commit or installer artifact identity. Do not associate this runtime result with a particular SHA or package unless independently confirmed.
+
+### Material interpretation correction
+
+The report's imported-material test under a known Sun has tagged-centre mean luminance 0.0277898, versus 0.944983 for the neutral 0.65-grey control. This is not an apples-to-apples material comparison: the imported Quake base textures are dark, their image nodes are tagged sRGB, and the EXR output is scene-linear.
+
+The source-image diagnostic averages are 0.170792 for slot 7 and 0.0992953 for slot 48. Applying the sRGB transfer function to those averages gives approximately 0.02472 and 0.00991 linear, close to the captured unlit albedo means 0.024968 and 0.010961. The low EXR values are therefore broadly consistent with normal sRGB-to-linear conversion and dark source albedo, not evidence by themselves of a broken material or lighting path. The direct conversion of an average is only a scale comparison, not a substitute for per-pixel image sampling.
+
+Slot 21 has two target faces and no tagged centre in its isolated albedo pass. This does not establish a shader failure; its geometry may not contain a full luxel centre. Do not silently fill such positions.
+
+The report's final ordinary Combined pass was run with preview mode = source. It preserves the source-preview shader and is not a clean measurement of the live/diffuse lighting path. The imported-material-under-known-Sun pass explicitly forces temporary live/diffuse materials and is the relevant material-path check.
+
+### Next diagnostic
+
+Instrument the visibility/emission diagnostic at the same chart luxel centres. Compare visible receiver centres against AOV-tagged centres to determine whether the remaining 94 positions are hidden by other geometry or lost in the material/AOV path. Then test additional charts (including different orientations and inline models) before any atlas write path is designed. Keep Eevee opt-in; Cycles, ericw integration and production atlas remain untouched.
+
