@@ -1555,3 +1555,44 @@ def _solve_projection_plane(s_axis, t_axis, plane_normal, s_value, t_value, plan
          + float(plane_distance) * cross_ab[i]) * inverse
         for i in range(3)
     )
+
+
+def point_to_polygon_edge_distance_2d(
+    point: Sequence[float],
+    polygon: Sequence[Sequence[float]],
+) -> float:
+    """Return the shortest Euclidean distance from a 2D point to a polygon edge.
+
+    This is a diagnostic helper for comparing continuous geometry coverage
+    with rasterized pixel coverage. It does not decide whether a point is
+    inside the polygon and must not be used to silently discard bake samples.
+    """
+    if len(point) != 2 or not all(math.isfinite(float(value)) for value in point):
+        raise ValueError("The diagnostic point must contain two finite coordinates.")
+    vertices = [tuple(float(value) for value in vertex) for vertex in polygon]
+    if len(vertices) < 2 or any(
+        len(vertex) != 2 or not all(math.isfinite(value) for value in vertex)
+        for vertex in vertices
+    ):
+        raise ValueError("The diagnostic polygon must contain at least two finite 2D vertices.")
+    px, py = float(point[0]), float(point[1])
+    minimum_squared = float("inf")
+    for start, end in zip(vertices, vertices[1:] + vertices[:1]):
+        ax, ay = start
+        bx, by = end
+        dx = bx - ax
+        dy = by - ay
+        length_squared = dx * dx + dy * dy
+        if length_squared <= 1e-24:
+            nearest_x, nearest_y = ax, ay
+        else:
+            amount = ((px - ax) * dx + (py - ay) * dy) / length_squared
+            amount = min(1.0, max(0.0, amount))
+            nearest_x = ax + amount * dx
+            nearest_y = ay + amount * dy
+        distance_x = px - nearest_x
+        distance_y = py - nearest_y
+        minimum_squared = min(
+            minimum_squared, distance_x * distance_x + distance_y * distance_y
+        )
+    return math.sqrt(minimum_squared)
