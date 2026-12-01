@@ -16323,3 +16323,144 @@ CI push 46561404375 passed compile, standalone tests, version read, package asse
 
 Keep the current "Quake-engineering brain, LAN-party delivery" voice: technically rigorous and exact about what is proven, but friendly, lively and accessible, like a great PC gaming magazine feature or a veteran engine programmer explaining the guts of the renderer to a teammate. Use occasional Quake-flavoured metaphors and light humour, but never let the character obscure the engineering. Explain jargon when it first matters. Be candid about failed probes and uncertainty; distinguish source/CI success from Blender runtime validation. The user explicitly asked to keep this character and add it to the handoff.
 
+
+
+## 2026-12-01 — E1M1 material-slot remap fix confirmed; shadow isolation added
+
+### User report (verbatim)
+
+```text
+SLOPGATE Eevee World-Chart Capture Probe
+Blender: 5.3.0
+Engine: Eevee
+Active map: e1m1.bsp_QSS.001
+Current SLOPGATE preview mode: source
+Map objects cloned: 254
+Charts available: 2703
+Charts captured: 1
+Output directory: /tmp/qss_eevee_chart_capture_35ng3fiy
+Production atlas: NOT MODIFIED
+Color output: 32-bit OpenEXR from compositor
+
+Chart 1: model=0 atlas=(314,0)
+  Faces: 21; face IDs: [1038, 1039, 3419, 3420, 3421, 3460, 3473, 3474, 3484, 3485, 3526, 3535, 3536, 3559, 3560, 5176, 5177, 5178, 5179, 5180, 5181]
+  Chart grid: 59 x 39 = 2301 luxels
+  Capture raster: 63 x 43
+  Camera scale: 25.6032 x 17.4752 Blender units
+  Source BSP render-hidden: False; capture copy hidden: False
+  Source BSP viewport-hidden: False; capture copy viewport-hidden: False
+  Capture scene object count: 257; view-layer object count: 257
+  Capture scene mesh count: 1; map light count: 252
+  Capture lights enabled for render after control cleanup: 252
+  Imported map light energy diagnostics:
+    POINT: count=224; enabled=224; zero-energy=0; energy min/mean/max=0.379871/254.624/2318.55
+    SPOT: count=28; enabled=28; zero-energy=20; energy min/mean/max=0/4637.37/18548.4
+  Receiver polygon coverage: 892/2301 chart grid centres lie inside target polygons
+  Empty chart rectangle positions: 1409
+  Original target material slots:
+    slot 7: name='QSS_007_tech04_1.001'; texture='tech04_1'; policy=RENDER; render=DITHERED; nodes=7; Surface=ShaderNodeBsdfPrincipled:Principled BSDF
+    slot 21: name='QSS_021_tech07_2.001'; texture='tech07_2'; policy=RENDER; render=DITHERED; nodes=7; Surface=ShaderNodeBsdfPrincipled:Principled BSDF
+    slot 48: name='QSS_048_twall5_3.001'; texture='twall5_3'; policy=RENDER; render=DITHERED; nodes=7; Surface=ShaderNodeBsdfPrincipled:Principled BSDF
+  Original material shader inputs and texture links:
+    slot 7 (QSS_007_tech04_1.001): active Surface=ShaderNodeBsdfPrincipled:Principled BSDF; Principled nodes=1
+      Base Color: (0, 0, 0, 1); unlinked; default=(0, 0, 0, 1)
+      Metallic: 0; unlinked; default=0
+      Roughness: 1; unlinked; default=1
+      Alpha: 1; unlinked; default=1
+      IOR: 1.5; unlinked; default=1.5
+      Coat Weight: 0; unlinked; default=0
+      Image node 'Image Texture': role='base_texture'; image='QSS_TEX_007_tech04_1.001'; size=(128, 16); source=FILE; colorspace='sRGB'; alpha_mode=STRAIGHT; packed=True; file_exists=False; filepath=''
+        interpolation=Closest; projection=FLAT; extension=REPEAT; Vector=linked from ShaderNodeUVMap:UV Map.UV [uv_map='Quake_Texture_UV']; Color outputs linked to=['Mix (Legacy).Color1']; sample RGB min/mean/max=0.0588235/0.170792/0.32549 (256 pixels)
+      Image node 'Image Texture.001': role='lightmap'; image='QSS_Lightmap_e1m1.bsp.001_QSS_OriginalBSP'; size=(2048, 2048); source=FILE; colorspace='Non-Color'; alpha_mode=STRAIGHT; packed=True; file_exists=False; filepath=''
+        interpolation=Closest; projection=FLAT; extension=EXTEND; Vector=linked from ShaderNodeUVMap:UV Map.001.UV [uv_map='Quake_Lightmap_UV']; Color outputs linked to=['Mix (Legacy).Color2']; sample RGB min/mean/max=0.00392157/0.863787/1 (256 pixels)
+    slot 21 (QSS_021_tech07_2.001): active Surface=ShaderNodeBsdfPrincipled:Principled BSDF; Principled nodes=1
+      Base Color: (0, 0, 0, 1); unlinked; default=(0, 0, 0, 1)
+      Metallic: 0; unlinked; default=0
+      Roughness: 1; unlinked; default=1
+      Alpha: 1; unlinked; default=1
+      IOR: 1.5; unlinked; default=1.5
+      Coat Weight: 0; unlinked; default=0
+      Image node 'Image Texture': role='base_texture'; image='QSS_TEX_021_tech07_2.001'; size=(128, 128); source=FILE; colorspace='sRGB'; alpha_mode=STRAIGHT; packed=True; file_exists=False; filepath=''
+        interpolation=Closest; projection=FLAT; extension=REPEAT; Vector=linked from ShaderNodeUVMap:UV Map.UV [uv_map='Quake_Texture_UV']; Color outputs linked to=['Mix (Legacy).Color1']; sample RGB min/mean/max=0.0431373/0.238337/0.545098 (256 pixels)
+      Image node 'Image Texture.001': role='lightmap'; image='QSS_Lightmap_e1m1.bsp.001_QSS_OriginalBSP'; size=(2048, 2048); source=FILE; colorspace='Non-Color'; alpha_mode=STRAIGHT; packed=True; file_exists=False; filepath=''
+        interpolation=Closest; projection=FLAT; extension=EXTEND; Vector=linked from ShaderNodeUVMap:UV Map.001.UV [uv_map='Quake_Lightmap_UV']; Color outputs linked to=['Mix (Legacy).Color2']; sample RGB min/mean/max=0.00392157/0.863787/1 (256 pixels)
+    slot 48 (QSS_048_twall5_3.001): active Surface=ShaderNodeBsdfPrincipled:Principled BSDF; Principled nodes=1
+      Base Color: (0, 0, 0, 1); unlinked; default=(0, 0, 0, 1)
+      Metallic: 0; unlinked; default=0
+      Roughness: 1; unlinked; default=1
+      Alpha: 1; unlinked; default=1
+      IOR: 1.5; unlinked; default=1.5
+      Coat Weight: 0; unlinked; default=0
+      Image node 'Image Texture': role='base_texture'; image='QSS_TEX_048_twall5_3.001'; size=(64, 64); source=FILE; colorspace='sRGB'; alpha_mode=STRAIGHT; packed=True; file_exists=False; filepath=''
+        interpolation=Closest; projection=FLAT; extension=REPEAT; Vector=linked from ShaderNodeUVMap:UV Map.UV [uv_map='Quake_Texture_UV']; Color outputs linked to=['Mix (Legacy).Color1']; sample RGB min/mean/max=0/0.0992953/0.262745 (256 pixels)
+      Image node 'Image Texture.001': role='lightmap'; image='QSS_Lightmap_e1m1.bsp.001_QSS_OriginalBSP'; size=(2048, 2048); source=FILE; colorspace='Non-Color'; alpha_mode=STRAIGHT; packed=True; file_exists=False; filepath=''
+        interpolation=Closest; projection=FLAT; extension=EXTEND; Vector=linked from ShaderNodeUVMap:UV Map.001.UV [uv_map='Quake_Lightmap_UV']; sample RGB min/mean/max=0.00392157/0.863787/1 (256 pixels)
+  Known diffuse control material: opaque Principled; base=(0.65,0.65,0.65); roughness=1.0; Metallic=0.0; AOV=QSS_ChartTarget=white
+  Known diffuse test light: SUN; energy=5.000; angle=0.500 degrees
+  Map lights disabled during known diffuse control: 252
+  Known diffuse Combined RGB min/mean/max: 0 / 0.00236574 / 0.0241241
+  Known diffuse AOV RGB min/mean/max: 0 / 0.297924 / 1
+  Known diffuse target luxel centres tagged: 798/2301
+  Known diffuse tagged / geometry-valid centres: 798/892
+  Known diffuse Combined EXR: /tmp/qss_eevee_chart_capture_35ng3fiy/chart_001_control_diffuse_combined.exr
+  Known diffuse AOV EXR: /tmp/qss_eevee_chart_capture_35ng3fiy/chart_001_control_diffuse_aov.exr
+  Imported materials under known Sun: source slots=[7, 21, 48]; test light energy=5.000; map lights disabled=253
+    live slot 7: Base Color source=Image Texture 'Image Texture' image='QSS_TEX_007_tech04_1.001'; colorspace='sRGB'; Principled=Principled BSDF; baked Emission disconnected=True
+    live slot 21: Base Color source=Image Texture 'Image Texture' image='QSS_TEX_021_tech07_2.001'; colorspace='sRGB'; Principled=Principled BSDF; baked Emission disconnected=True
+    live slot 48: Base Color source=Image Texture 'Image Texture' image='QSS_TEX_048_twall5_3.001'; colorspace='sRGB'; Principled=Principled BSDF; baked Emission disconnected=True
+  Imported-material test Sun Combined RGB min/mean/max: 0 / 0.00233743 / 0.0241241
+  Imported-material test Sun AOV RGB min/mean/max: 0 / 0.297924 / 1
+  Imported-material test Sun tagged centres: 798/2301
+  Imported-material test Sun Combined EXR: /tmp/qss_eevee_chart_capture_35ng3fiy/chart_001_imported_material_test_sun_combined.exr
+  Imported-material test Sun AOV EXR: /tmp/qss_eevee_chart_capture_35ng3fiy/chart_001_imported_material_test_sun_aov.exr
+  Unlit Base Color captures (per source slot; source Alpha ignored; material forced OPAQUE):
+    Map lights disabled during albedo capture: 254
+    slot 7 (QSS_007_tech04_1.001): albedo source=Image Texture 'Image Texture' image='QSS_TEX_007_tech04_1.001'; role='base_texture'; colorspace='sRGB'; tagged centres=306/2301; tagged RGB min/mean/max=0.00516129/0.024968/0.0491638; full image mean=0.00614115
+    slot 21 (QSS_021_tech07_2.001): albedo source=Image Texture 'Image Texture' image='QSS_TEX_021_tech07_2.001'; role='base_texture'; colorspace='sRGB'; tagged centres=0/2301; tagged RGB min/mean/max=0/0/0; full image mean=0.00236945
+    slot 48 (QSS_048_twall5_3.001): albedo source=Image Texture 'Image Texture' image='QSS_TEX_048_twall5_3.001'; role='base_texture'; colorspace='sRGB'; tagged centres=430/2301; tagged RGB min/mean/max=0.00294304/0.0109611/0.0192108; full image mean=0.00418914
+  Target polygon vertices: 103; in front of camera: 103; inside frame: 103
+  Target geometry pixel bounds: (2.000000190248258, 2.000000691075659, 59.99999980975174, 39.999999308924345)
+  Target geometry camera-Z bounds: (-0.6606440544128418, -0.6606440544128418)
+  Target face normal dot camera +Z: 0.9999999966886308
+  Target polygon material indices: [15, 43, 97]
+  Target source-slot -> temporary AOV slot mapping: {'21': 43, '48': 97, '7': 15}
+  Target face counts by original source slot: {'7': 16, '21': 2, '48': 3}
+  All mesh face counts by original source slot: {'1': 9, '2': 3, '3': 36, '4': 12, '5': 382, '6': 328, '7': 874, '8': 23, '9': 21, '10': 16, '11': 5, '12': 5, '13': 4, '14': 2, '15': 902, '16': 2, '17': 5, '18': 10, '19': 71, '20': 151, '21': 118, '22': 47, '23': 84, '24': 772, '25': 51, '26': 84, '27': 52, '28': 13, '29': 13, '30': 24, '31': 12, '32': 40, '34': 218, '35': 1, '36': 144, '37': 2, '38': 19, '39': 21, '40': 31, '41': 29, '42': 79, '43': 38, '44': 256, '45': 74, '46': 1, '47': 207, '48': 30, '49': 16, '50': 2, '51': 313, '52': 1, '53': 5, '54': 1, '55': 1, '56': 6, '57': 4, '58': 4, '59': 1, '60': 57, '61': 20, '62': 9, '63': 28, '64': 188, '65': 2, '66': 11, '87': 53, '88': 35, '89': 9, '90': 15, '91': 10, '92': 12, '93': 40, '94': 4, '95': 33, '96': 9, '97': 168, '98': 13, '99': 2, '100': 8, '101': 1, '102': 11, '103': 2, '104': 3, '105': 2, '106': 20, '107': 5, '108': 1, '109': 1}
+  Visibility diagnostic RGB min/mean/max: 0 / 0.111573 / 1
+  Visibility diagnostic EXR: /tmp/qss_eevee_chart_capture_35ng3fiy/chart_001_visibility.exr
+  Sample centres tagged: 798/2301
+  Missing/occluded/outside samples: 1503
+  Out-of-bounds samples: 0
+  Non-finite sample values: 0
+  Combined RGB min/mean/max: 0 / 0.00282889 / 0.0241241
+  AOV RGB min/mean/max: 0 / 0.297924 / 1
+  Tagged-sample luminance mean: 0.0019226
+  Capture time (two renders): 34.7963 seconds
+  Combined EXR: /tmp/qss_eevee_chart_capture_35ng3fiy/chart_001_combined.exr
+  AOV EXR: /tmp/qss_eevee_chart_capture_35ng3fiy/chart_001_aov.exr
+
+SUMMARY
+Total expected chart luxels: 2301
+Total receiver-tagged sample centres: 798
+Total missing/occluded/outside sample centres: 1503
+Total non-finite RGB values: 0
+Total capture time: 36.4247 seconds
+IMPORTANT: This probe does not write or modify the SLOPGATE lightmap atlas.
+Missing sample centres are reported, never silently filled with black.
+```
+
+### Assistant — interpretation
+
+The corrected material-slot mapping is now confirmed in Blender 5.3:
+- Original chart target faces retain slots 7, 21 and 48, mapping to temporary AOV variants 15, 43 and 97.
+- All 21 target faces are accounted for (16 + 2 + 3).
+- AOV coverage is restored to 798 sample centres in both known-grey and ordinary capture. The ordinary Combined/AOV is no longer black.
+- The ordinary capture now has Combined mean 0.00282889 and tagged-sample luminance mean 0.0019226. The known-grey control's full-image mean is 0.00236574; the live imported-material control's is 0.00233743. The earlier pre-fix 626× material darkness comparison is withdrawn as confounded by the broken slot mapping.
+- Because the known-grey control became much darker at the same time that the correct non-target material assignments were restored, scene occlusion/shadowing is a plausible cause, but not yet proven. Do not call it a light-energy bug or a material albedo bug yet.
+- Geometry estimate remains 892 centres versus 798 tagged; 1,409 chart rectangle positions are empty. Compare tagged receiver samples, not whole image means, in future tests.
+
+### Assistant — diagnostic source change
+
+Commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds a same-scene known-grey Sun rerender with shadows disabled, restores the Sun's original shadow flag in `finally`, and reports tagged-luxel RGB/luminance statistics for both the known-grey and imported live-material controls. It also reports projected geometry-valid centres that the normal AOV does not tag and clarifies total diagnostic pass timing. No production atlas or source material is changed.
+
+Push workflow `46563878476` was still in progress when the archive entry was written. Installer artifact/checksum not yet available. Blender runtime test for this diagnostic build remains pending.
