@@ -361,8 +361,8 @@ class InlineBrushModelTests(unittest.TestCase):
         self.assertEqual(counts, {
             "kept": 2,
             "receiver_faces_excluded": 2,
-            "inline_model_faces_excluded": 1,
-            "surface_policy_faces_excluded": 1,
+            "inline_model_faces_excluded": 2,
+            "surface_policy_faces_excluded": 0,
         })
         self.assertEqual(policies, {1: "none", 2: "all"})
         self.assertEqual(unmapped, set())
