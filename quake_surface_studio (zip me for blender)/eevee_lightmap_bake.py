@@ -411,6 +411,214 @@ def _render_target_emission_diagnostic(
             mesh.polygons[index].material_index = material_index
 
 
+
+
+def _source_material_diagnostics(obj, chart):
+    """Describe source material slots used by the chart before temporary overrides."""
+    mesh = obj.data
+    slots = sorted({
+        int(mesh.polygons[index].material_index)
+        for index in chart["polygon_indices"]
+    })
+    result = []
+    for slot in slots:
+        material = mesh.materials[slot] if 0 <= slot < len(mesh.materials) else None
+        if material is None:
+            result.append({
+                "slot": slot,
+                "name": "<None>",
+                "texture": "",
+                "policy": "RENDER",
+                "surface": "<no material>",
+                "render_method": "<default>",
+                "node_count": 0,
+            })
+            continue
+
+        surface = "<no node output>"
+        node_count = 0
+        if material.use_nodes and material.node_tree is not None:
+            nodes = material.node_tree.nodes
+            node_count = len(nodes)
+            output = next(
+                (
+                    node for node in nodes
+                    if node.type == "OUTPUT_MATERIAL" and node.is_active_output
+                ),
+                None,
+            )
+            if output is None:
+                output = next(
+                    (node for node in nodes if node.type == "OUTPUT_MATERIAL"),
+                    None,
+                )
+            if output is not None:
+                links = list(output.inputs["Surface"].links)
+                if links:
+                    surface = ", ".join(
+                        f"{link.from_node.bl_idname}:{link.from_node.name}"
+                        for link in links
+                    )
+                else:
+                    surface = "<unlinked>"
+            else:
+                surface = "<missing Material Output>"
+        render_method = getattr(
+            material,
+            "surface_render_method",
+            getattr(material, "blend_method", "<default>"),
+        )
+        result.append({
+            "slot": slot,
+            "name": material.name,
+            "texture": str(material.get("qss_texture_name", "") or ""),
+            "policy": str(material.get("qss_surface_policy", "RENDER") or "RENDER"),
+            "surface": surface,
+            "render_method": str(render_method),
+            "node_count": node_count,
+        })
+    return result
+
+
+def _make_known_diffuse_aov_material(created_materials):
+    """Known opaque Principled shader with a white target-face Color AOV."""
+    material = bpy.data.materials.new(
+        "QSS Eevee Known Diffuse AOV Control [Temporary]"
+    )
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    nodes.clear()
+
+    principled = nodes.new("ShaderNodeBsdfPrincipled")
+    principled.name = "QSS Known Diffuse Principled"
+    principled.inputs["Base Color"].default_value = (0.65, 0.65, 0.65, 1.0)
+    principled.inputs["Roughness"].default_value = 1.0
+    principled.inputs["Metallic"].default_value = 0.0
+
+    output = nodes.new("ShaderNodeOutputMaterial")
+    material.node_tree.links.new(
+        principled.outputs["BSDF"], output.inputs["Surface"]
+    )
+
+    aov = nodes.new("ShaderNodeOutputAOV")
+    aov.name = "QSS Known Diffuse Target AOV"
+    aov.aov_name = AOV_NAME
+    aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    material.node_tree.update_tag()
+    created_materials.append(material)
+    return material
+
+
+def _render_known_diffuse_diagnostic(
+    scene, capture_obj, chart, frame, compositor, render_layers, output,
+    output_dir, chart_index, state
+):
+    """Render a known opaque target material under one deterministic test Sun."""
+    mesh = capture_obj.data
+    original_indices = {
+        index: int(mesh.polygons[index].material_index)
+        for index in chart["polygon_indices"]
+    }
+    original_light_visibility = [
+        (light_obj, bool(light_obj.hide_render))
+        for light_obj in scene.objects
+        if light_obj.type == "LIGHT"
+    ]
+    test_light_data = None
+    test_light_obj = None
+    images = []
+    try:
+        # Keep the real map geometry as occluders, but remove imported light
+        # energy from this diagnostic so that the test has a known illumination.
+        for light_obj, _was_hidden in original_light_visibility:
+            light_obj.hide_render = True
+
+        test_material = _make_known_diffuse_aov_material(state["materials"])
+        mesh.materials.append(test_material)
+        test_slot = len(mesh.materials) - 1
+        for index in chart["polygon_indices"]:
+            mesh.polygons[index].material_index = test_slot
+
+        test_light_data = bpy.data.lights.new(
+            "QSS Eevee Known Test Sun Data [Temporary]", type="SUN"
+        )
+        test_light_data.energy = 5.0
+        if hasattr(test_light_data, "angle"):
+            test_light_data.angle = math.radians(0.5)
+        state.setdefault("lights", []).append(test_light_data)
+
+        test_light_obj = bpy.data.objects.new(
+            "QSS Eevee Known Test Sun [Temporary]", test_light_data
+        )
+        scene.collection.objects.link(test_light_obj)
+        test_light_obj.location = (
+            frame["center_world"]
+            + frame["camera_z"] * max(
+                frame["world_sample_spacing"] * 8.0, 1.0
+            )
+        )
+        # Camera local -Z and Sun local -Z both point toward the chart plane.
+        test_light_obj.rotation_euler = frame["camera_matrix"].to_3x3().to_euler()
+        test_light_obj.hide_render = False
+
+        combined_path = os.path.join(
+            output_dir, f"chart_{chart_index:03d}_control_diffuse_combined.exr"
+        )
+        aov_path = os.path.join(
+            output_dir, f"chart_{chart_index:03d}_control_diffuse_aov.exr"
+        )
+        combined = _render_pass(
+            scene, compositor, output, render_layers.outputs["Image"],
+            combined_path,
+            f"QSS Eevee Chart {chart_index:03d} Known Diffuse Combined",
+        )
+        mask_socket = render_layers.outputs.get(AOV_NAME)
+        if mask_socket is None:
+            available = ", ".join(socket.name for socket in render_layers.outputs)
+            raise RuntimeError(
+                f"Known diffuse diagnostic has no {AOV_NAME!r} compositor output. "
+                f"Available sockets: {available}"
+            )
+        mask = _render_pass(
+            scene, compositor, output, mask_socket, aov_path,
+            f"QSS Eevee Chart {chart_index:03d} Known Diffuse AOV",
+        )
+        images.extend((combined, mask))
+
+        tagged = 0
+        for sy in range(int(chart["height"])):
+            for sx in range(int(chart["width"])):
+                pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
+                if rgb is not None and all(math.isfinite(value) for value in rgb):
+                    if rgb[0] >= 0.5:
+                        tagged += 1
+
+        return {
+            "images": images,
+            "combined_path": combined_path,
+            "aov_path": aov_path,
+            "combined_stats": _image_statistics(combined),
+            "aov_stats": _image_statistics(mask),
+            "tagged_samples": tagged,
+            "test_light_type": test_light_data.type,
+            "test_light_energy": float(test_light_data.energy),
+            "test_light_angle_degrees": math.degrees(
+                float(getattr(test_light_data, "angle", 0.0))
+            ),
+            "disabled_map_lights": len(original_light_visibility),
+        }
+    finally:
+        for index, material_index in original_indices.items():
+            mesh.polygons[index].material_index = material_index
+        for light_obj, was_hidden in original_light_visibility:
+            if light_obj.name in bpy.data.objects:
+                light_obj.hide_render = was_hidden
+        if test_light_obj is not None and test_light_obj.name in bpy.data.objects:
+            test_light_obj.hide_render = True
+
+
+
 def _visibility_hidden(obj, view_layer=None):
     try:
         return bool(obj.hide_get(view_layer=view_layer))
@@ -925,6 +1133,8 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
             geometry_diagnostics = _chart_geometry_diagnostics(
                 obj, capture_obj, chart, frame
             )
+            source_material_diagnostics = _source_material_diagnostics(obj, chart)
+            source_map_light_count = sum(1 for item in objects if item.type == "LIGHT")
             target_material_indices = sorted({
                 int(capture_obj.data.polygons[index].material_index)
                 for index in chart["polygon_indices"]
@@ -947,6 +1157,14 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
             )
             loaded_images.append(visibility_image)
             visibility_stats = _image_statistics(visibility_image)
+
+            # A clean target shader plus a known Sun distinguishes imported
+            # material/light setup from AOV/compositor and geometry visibility.
+            known_diffuse = _render_known_diffuse_diagnostic(
+                scene, capture_obj, chart, frame, compositor, render_layers,
+                output, output_dir, chart_index, state
+            )
+            loaded_images.extend(known_diffuse["images"])
 
             combined_path = os.path.join(
                 output_dir, f"chart_{chart_index:03d}_combined.exr"
@@ -1021,8 +1239,21 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Source BSP render-hidden: {bool(obj.hide_render)}; capture copy hidden: {bool(capture_obj.hide_render)}",
                 f"  Source BSP viewport-hidden: {_visibility_hidden(obj, context.view_layer)}; capture copy viewport-hidden: {_visibility_hidden(capture_obj, scene.view_layers[0])}",
                 f"  Capture scene object count: {len(scene.objects)}; view-layer object count: {len(scene.view_layers[0].objects)}",
-                f"  Capture scene mesh count: {sum(1 for item in scene.objects if item.type == 'MESH')}; light count: {len(state['lights'])}",
-                f"  Capture lights enabled for render: {sum(1 for item in scene.objects if item.type == 'LIGHT' and not item.hide_render)}",
+                f"  Capture scene mesh count: {sum(1 for item in scene.objects if item.type == 'MESH')}; map light count: {source_map_light_count}",
+                f"  Capture lights enabled for render after control cleanup: {sum(1 for item in scene.objects if item.type == 'LIGHT' and not item.hide_render)}",
+                "  Original target material slots:",
+                *[
+                    f"    slot {item['slot']}: name={item['name']!r}; texture={item['texture']!r}; policy={item['policy']}; render={item['render_method']}; nodes={item['node_count']}; Surface={item['surface']}"
+                    for item in source_material_diagnostics
+                ],
+                f"  Known diffuse control material: opaque Principled; base=(0.65,0.65,0.65); roughness=1.0; Metallic=0.0; AOV={AOV_NAME}=white",
+                f"  Known diffuse test light: {known_diffuse['test_light_type']}; energy={known_diffuse['test_light_energy']:.3f}; angle={known_diffuse['test_light_angle_degrees']:.3f} degrees",
+                f"  Map lights disabled during known diffuse control: {known_diffuse['disabled_map_lights']}",
+                f"  Known diffuse Combined RGB min/mean/max: {known_diffuse['combined_stats']['min_rgb']:.6g} / {known_diffuse['combined_stats']['mean_rgb']:.6g} / {known_diffuse['combined_stats']['max_rgb']:.6g}",
+                f"  Known diffuse AOV RGB min/mean/max: {known_diffuse['aov_stats']['min_rgb']:.6g} / {known_diffuse['aov_stats']['mean_rgb']:.6g} / {known_diffuse['aov_stats']['max_rgb']:.6g}",
+                f"  Known diffuse target luxel centres tagged: {known_diffuse['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
+                f"  Known diffuse Combined EXR: {known_diffuse['combined_path']}",
+                f"  Known diffuse AOV EXR: {known_diffuse['aov_path']}",
                 f"  Target polygon vertices: {geometry_diagnostics['vertices']}; in front of camera: {geometry_diagnostics['front_vertices']}; inside frame: {geometry_diagnostics['inside_vertices']}",
                 f"  Target geometry pixel bounds: {geometry_diagnostics['pixel_bounds']}",
                 f"  Target geometry camera-Z bounds: {geometry_diagnostics['camera_z_bounds']}",
