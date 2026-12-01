@@ -1,21 +1,33 @@
 # SLOPGATE — AI Project Handoff
 
-**Last reviewed:** 2026-11-13  
+**Last reviewed:** 2026-12-01  
 **Purpose:** A compact, maintained project and collaboration brief for future assistant sessions. This is an editorial summary, not a verbatim record.
 
 ## Read this first
 
 At the start of a new project session, read this file first. Then consult the main conversation archive, ai chat history/Slipgate_Chat_History_Clean.md, whenever a detail needs context, dialogue-level confirmation, technical evidence, or fact-checking.
 
-This brief deliberately compresses the archive. It can become stale. The live repository, current branch, test output and the main archive outrank assumptions in this summary. Always inspect the current branch head and relevant source before modifying code.
+This brief deliberately compresses the archive. It can become stale. The live repository, current branch, test output and the main archive outrank assumptions in this summary. Always inspect the current branch head and relevant source before modifying code. The clean chat archive is historical and its original conversation currently ends at the 0.21.3 period; later engineering changes are summarized in the dated handoff sections below.
 
 The archive filename and some historic headings contain the old spelling “Slipgate”. That is historical. The current product name is **SLOPGATE**. Do not rename or rewrite historic transcript material merely to normalize the old spelling.
+
+## Current repository state — checked 2026-12-01
+
+- Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
+- Inspected branch: fix/0.21.17-world-aligned-lightmap-charts. The branch name is historical and is not the add-on version.
+- Last code-state commit inspected: f59731f239eb3221769a1f2c42a04d7e7550b867 (2026-11-23 03:41:30 UTC, “Fix settings panel test boundary string”).
+- Actual add-on manifest version at that commit: **0.21.28** (quake_surface_studio (zip me for blender)/__init__.py). The package README also identifies 0.21.28. The repository-root README had still identified 0.21.21 and was corrected in the documentation continuation.
+- Latest checked QSS Python workflow for that code state: run 45107473694, success. Python compilation, **330 standalone tests**, Blender package assembly and artifact upload passed.
+- Install artifact: Quake-Surface-Studio-v0.21.28-Blender-Install, artifact ID 14788366012, 326,496 bytes, listed as unexpired with expiry 2027-02-21. The workflow uploaded it; no local ZIP checksum was independently calculated in this inspection.
+- Interactive Blender 5.3 validation, a real Cycles bake, and Quake rerelease/Ironwail runtime checks are not established by that CI run.
+- The current committed Bake Lightmap operator switches the scene render engine to CYCLES and calls Blender's Cycles diffuse bake. Eevee is the Live Lights viewport preview only; the sidebar explicitly says that selecting Eevee preview still uses the Cycles bake backend. Do not describe 0.21.28 as having a genuine Eevee bake path.
+- The user-provided Eevee receiver-capture failure recorded below is therefore not matched by the inspected 0.21.28 source. The exact error text is absent from the source. Keep it separate from the committed Cycles bake until the source commit/build that produced it is identified.
 
 ## Project identity and purpose
 
 - Product: **SLOPGATE**, a Blender add-on and workflow for Quake BSP map import, texture editing/painting, lighting, map inspection and export.
 - Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
-- Active branch in the last inspected source state: fix/v0.11.1-metadata-style-order-test
+- The 0.21.0 baseline was inspected on fix/v0.11.1-metadata-style-order-test; the latest inspected code branch is fix/0.21.17-world-aligned-lightmap-charts.
 - Target interactive environment: Blender 5.2 on Linux.
 - Target map format: Quake 1 BSP29. Target engine includes Ironwail 0.8.2.
 - The add-on's package folder and internal identifiers still use quake_surface_studio / QSS for compatibility. Do not perform a partial global rename. New user-visible branding, log entries and new code labels should use SLOPGATE.
@@ -36,8 +48,9 @@ The archive filename and some historic headings contain the old spelling “Slip
    - report exact version, source commit, artifact identity/checksum when available, and test status;
    - if CI fails or the artifact cannot be verified, state that plainly and do not offer an unverified archive.
 8. Do not promise background work or results later. Complete the task in the current session or state what could not be completed.
+9. **Editorial voice:** User-facing explanations and project documentation should read like informed game-magazine writing for game enthusiasts: clear, lively and grounded in the subject. Do not roleplay a developer persona or imitate John Carmack, John Romero, or any other individual. Keep technical claims precise and distinguish evidence from speculation.
 
-## Current source/build baseline — checked 2026-11-11
+## Historical source/build baseline — checked 2026-11-11 (SLOPGATE 0.21.0)
 
 - Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
 - Active branch: fix/v0.11.1-metadata-style-order-test
@@ -757,3 +770,54 @@ Request the original source BSP and the exported BSPX-edited BSP, plus a
 screenshot with the offending edge identified, before implementing a
 map-specific or global boundary-blending algorithm. No classic-edge fix is
 implemented yet.
+
+
+---
+
+## SLOPGATE 0.21.14–0.21.28 — source and documentation continuation — 2026-12-01
+
+This section reconciles the stale handoff with the newer package README and inspected branch source. The detailed 0.21.15–0.21.28 feature notes also live in quake_surface_studio (zip me for blender)/README.md. Do not infer missing release details from version numbers.
+
+### Lightmap seam and chart work
+
+- **0.21.15 — detached-face texture/lightmap alignment:** The shared detached-face atlas remains the Blender painting surface, but export crops each edited face tile into an individual face-local miptexture and uses that face's original local texture projection. This avoids packer scale/offset changes shifting the classic BSP29 lightmap sample phase. The conservative 512-texture limit remains.
+- **0.21.16 — coplanar edge reconciliation:** Classic BSP29 export reconciles luxels only where adjacent faces share an oriented plane, BSP model, style bytes and matching 16-unit world-space sample positions. RGB QLIT and monochrome fallback samples are both handled. Corners, non-coplanar joins, different styles, misaligned grids and face interiors are excluded; this is not blanket blur.
+- **0.21.17 — world-aligned coplanar charts:** Connected coplanar faces with matching model ownership and resolved styles share a deterministic world-plane luxel lattice in the Blender atlas. Classic per-face BSP29 projections and sample extents remain the export contract; export samples those face-local grids back from the shared chart. Quake Direct and Enhanced BSPX export read chart-space pixels. Partial bake scopes expand to all faces in a shared chart.
+- **0.21.18 — large-map performance:** Source BSP face/plane/edge/vertex/texinfo/style metadata is cached per pass, and world-chart face sampling uses an affine fast path rather than allocating a world-space point for every luxel. Regression tests compare the fast path with the reference sampler.
+- The package README does not contain reliable individual change entries for 0.21.14, 0.21.19 or 0.21.20 at this inspection. Do not invent their contents. The root README's earlier 0.21.21 note refers to a one-luxel E1M1 bake investigation, not a confirmed resolution.
+
+### Lighting and export work after 0.21.18
+
+- **0.21.21–0.21.23 — Cycles falloff/spotlight investigations:** 0.21.21 attempted to restore Quake-style Cycles falloff on Blender 5.3; the E1M1 one-luxel bake result remained explicitly unconfirmed. 0.21.22 gives hard Quake spotlights a 0.01 Blender Spot Blend safety floor when _softangle is zero. 0.21.23 permits newly imported lights to replace Blender-generated starter nodes for the initial QSS falloff graph, while later edits preserve user-authored node trees.
+- **0.21.24 — Enhanced BSPX and MAP sidecar safety:** Enhanced world-chart export no longer relies on an undefined face_info reference. Missing, changed, ambiguous or unwritable companion MAP files are warnings; BSP export can continue, but QSS still refuses to overwrite an unverified MAP.
+- **0.21.25 — native Cycles delay presets:** This supersedes the earlier custom Cycles delay-0/5 graph direction. Cycles uses native Blender POINT/SPOT starting presets with user-tunable Energy, Range and Source Softness multipliers for delay groups 0–5. These presets are not an ericw-compatible renderer. User-authored node trees are preserved; legacy QSS-owned graphs are cleared. The separate Quake Direct CPU solver remains unchanged.
+- **0.21.26 — preview/bake visibility and calibration controls:** Live preview isolates the active map's imported lights and restores other scene/map light visibility when leaving preview or switching maps. Source-lightmap mean matching for Cycles bake becomes opt-in and defaults off. Delay-group tuning updates live in Settings; OK saves and Cancel restores the opening values.
+- **0.21.27 — explicit apply and bake profile snapshot:** Apply to Lights applies dialog values immediately. The Cycles bake snapshots saved delay profiles once and reuses that snapshot during setup and cleanup. Diagnostics record the exact profile and per-delay lamp/energy/cutoff/source-radius summaries.
+- **0.21.28 — persistent Apply & Save and control semantics:** Apply & Save immediately persists and applies the current profile. The UI labels Range as Eevee Cutoff and Shadow Radius as Source Radius. Blender 5.3 Cycles synchronization reads energy, source radius, spot angle and spot blend, but does not sync per-light cutoff distance or diffuse_factor. Do not imply those controls alter Cycles attenuation where Blender does not consume them.
+
+### 0.21.28 verification boundary
+
+- QSS Python workflow run 45107473694 passed on code commit f59731f239eb3221769a1f2c42a04d7e7550b867: compilation, 330 standalone tests, package assembly and artifact upload.
+- Artifact 14788366012 is the 0.21.28 Blender install package (326,496 bytes). The workflow lists it as unexpired; this inspection did not independently download and checksum the ZIP.
+- CI does not validate Blender 5.3 GUI interactions, live Eevee/Cycles appearance, a real lightmap bake, BSP export inside Blender, or either game engine. Treat those as separate runtime acceptance checks.
+- The latest recorded 0.21.13 runtime test reported no visible edge-rim change in the Quake rerelease or Ironwail. The 0.21.15–0.17 seam/chart changes are source/test-backed, but the inspected package README still requires Blender 5.3 and Ironwail runtime validation. Do not claim the engine-side seam artefact is solved without a newer user result.
+
+### User-provided latest test report — Eevee receiver capture
+
+The user supplied the following failure result on 2026-12-01:
+
+> Eevee bake failed; the atlas was not committed: Eevee could not capture 17 receiver luxels in chart 1 (first: (0, 0), (6, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6)). The production atlas was not modified.
+
+Facts and limits:
+- The reported transaction failed closed: the production atlas was not modified. Preserve that guarantee.
+- This exact message and an Eevee receiver-capture bake path are not present in the inspected 0.21.28 source. The committed Bake Lightmap operator explicitly uses Cycles. The failure must belong to a different candidate, local modification, or build not represented by this branch; do not attribute it to 0.21.28 without matching source evidence.
+- The listed missing indices cluster on chart 1's outer row/column. That is a diagnostic clue only, not a root-cause finding. Possible areas to inspect include chart-to-render pixel coordinate mapping, pixel-centre versus pixel-edge conventions, camera/render bounds, and receiver coverage/occlusion. Do not change global chart padding or sample coordinates blindly.
+- Before modifying the Eevee path, identify the exact source commit/build that produced the message. Capture diagnostics for all 17 failures: chart dimensions, chart-space/sample coordinates, world position, expected pixel centre, mapped render pixel, render bounds, and any depth/coverage/alpha or receiver mask used to accept a sample. Compare failed samples with nearby successful samples and verify whether failures are confined to chart boundaries.
+- Keep the existing Cycles bake path and Quake Direct CPU solver intact while investigating. A proposed Eevee experiment must not alter or replace the production atlas unless all receiver samples pass validation; preserve rollback on every failure.
+
+### Current working priorities
+
+1. Reconcile any new local/Eevee-capture code with a pushed source branch before debugging. The current public code baseline remains 0.21.28 and Cycles-backed baking.
+2. Verify the 0.21.15–0.17 seam/chart changes in Blender 5.3 and the target engines using the original controlled map and screenshots; retain the earlier no-change result for 0.21.13 as historical evidence.
+3. Validate 0.21.25–0.28 delay-group controls in Blender 5.3 and compare preview/bake brightness with explicit settings and diagnostics. Do not equate Blender-native presets with ericw parity.
+4. Continue recording each release with exact source commit, CI run/test count, artifact identity and checksum when actually measured, plus a separate Blender/game runtime status.
