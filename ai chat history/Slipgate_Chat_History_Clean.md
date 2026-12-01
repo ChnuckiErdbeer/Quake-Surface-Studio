@@ -16281,3 +16281,17 @@ Commit c8842eecc02f71616cf19a3fe1a4361269b571ec adds projected polygon coverage 
 ### Next user test
 
 Run the existing manual chart capture script against E1M1 and return the report. Interpret per-slot albedo RGB separately from known-Sun lighting and ordinary restored-light capture. Source Alpha is intentionally ignored in the unlit albedo-only render; it remains reported as a separate material property. The production atlas remains untouched.
+
+## 2026-12-01 — User result and corrected material interpretation
+
+### User's E1M1 result
+
+Blender 5.3.0; map e1m1.bsp_QSS; 2703 charts; one chart captured; production atlas untouched. Chart grid 59×39=2301 positions; geometry estimate 892 centres inside receiver polygons; 1409 empty rectangle positions. Known diffuse control tagged 798 centres (798/892=89.5% of projected geometry-valid estimate). Source material slots 7/21/48 had Principled Base Color unlinked with black defaults. Their Quake base texture images were packed, non-black and sampled RGB means were 0.170792, 0.238337 and 0.0992953. Original Combined/AOV remained all black; imported materials under the previous known-Sun test produced near-black Combined and healthy AOV; the previous unlit Base Color test rendered black for all three slots. Probe capture time 35.2369 seconds.
+
+### Assistant correction after source inspection
+
+The black Base Color is intentional in SLOPGATE's Original/Baked preview mode. In addon.py, _install_lightmap_nodes() finds the base texture and lightmap images, multiplies them and sends the result to Principled Emission; it explicitly sets Principled Base Color to black to prevent Blender's scene lights from affecting a baked Quake lightmap. The probe was reading the wrong channel. The previous claim that the source albedo was black is withdrawn; non-black packed texture samples are evidence that image data is present, though they do not alone prove correct UV sampling or rendered texture output.
+
+### Corrective code
+
+Commit 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd routes the actual base texture image output to Emission for the unlit albedo diagnostic, reports QSS image roles and Color-output destinations, and switches temporary known-Sun material copies into the actual realtime/diffuse shader state (texture to Principled Base Color, baked Emission disconnected). Current preview mode is added to the report. Source materials, atlas and normal preview state remain untouched. CI pending at time of archive entry; no Blender runtime validation yet.
