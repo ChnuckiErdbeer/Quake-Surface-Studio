@@ -540,3 +540,42 @@ This uses Blender 5.3's documented object ray-visibility controls (camera and sh
 ### Required confirmation probe
 
 Run the same one-chart E1M1 test. Check that the report shows world model 0 in the proxy, expected inline model IDs excluded by policy, and no unmapped model IDs (or investigate any that appear). Compare tagged-luxel luminance against the previous ordinary capture (mean tagged luminance `0.0019226`) and, if the no-shadow control is present, compare shadow-on/off tagged-centre luminance. The production atlas must remain untouched. If the proxy construction raises a Blender API/BMesh error, fix that before interpreting lighting values. A brighter result supports the bmodel policy diagnosis; a similar result means this known shadow issue is corrected in the capture path but another cause of low brightness remains.
+
+
+## 2026-12-01 — E1M1 shadow-proxy probe: current receiver geometry self-shadowing is the leading cause
+
+### User Blender 5.3 runtime report
+
+The user ran commit `77bbf1c7b7b3e8dc78685bef3465e4efb90bcf50` on E1M1. The Eevee shadow proxy was built successfully:
+- Shadow proxy faces: 6,148.
+- Inline-model faces excluded by ericw policy: 457.
+- Shadow-casting BSP model IDs: `[0]` (world model only).
+- Unmapped inline model IDs: none.
+- Capture scene contains 2 meshes (visible receiver BSP copy plus shadow proxy).
+- Production atlas: not modified.
+
+The known diffuse control's AOV still tags 798 chart luxel centres. The critical paired measurement:
+- With Sun shadows enabled, known-grey tagged-centre mean luminance = `0.000351049` according to the report's min/mean/max line? **Correction:** that line is `min=0.000351049, mean=0.000317509, max=0.0221111` as printed in the user's report; min/mean ordering should be preserved exactly as labelled by the report. (The overall line says min/mean/max.)
+- With Sun shadows disabled, tagged-centre luminance min/mean/max = `0.522949 / 0.984453 / 1.03516`.
+- Thus the no-shadow mean is roughly 3,100× the shadow-on mean. The imported live-material shadow-on tagged-centre mean is `0.000275203`.
+- The proxy has already excluded all 457 inline-model faces and allows only world model 0 to cast shadows. Therefore this test does **not** implicate inline bmodels as the remaining source of this near-black shadow-on result.
+- The proxy still contained the 21 current chart receiver faces. It is an exact geometry duplicate of the visible receiver mesh, and it can cast those same receiver faces' shadows onto the coincident visible receiver surface. The dramatic shadow-on/off delta makes receiver self-shadowing / shadow-map acne from those duplicated target faces the leading diagnosis. This is a strong inference from the paired measurement, not yet runtime-confirmed until the target faces are removed from the proxy and retested.
+
+The older Cycles inline-bmodel photon-loss bug remains a real, separately user-confirmed issue for its tested case. But it is not the explanation for the current Eevee result: the Eevee proxy already excludes inline models and remains very dark with world-only shadows enabled.
+
+### Corrective implementation
+
+Commits on `feature/eevee-chart-lightmap-bake`:
+- `e795d3c609a591bf3c6e598723f16232652dfdc2`: adds pure `bsp.eevee_shadow_proxy_face_mask()`, combining model policy, Quake surface shadow policy and receiver-face exclusions.
+- `055d1068bf53d785263ce210365527d30c06843c`: adds tests confirming current receiver faces are removed, default inline models remain excluded, explicit `_shadow 1` models remain eligible, surface-policy blockers are respected, and metadata length mismatch fails.
+- `893b12fcd4528174a012a51d76a948e1556743e7`: Eevee shadow proxy receives `target_polygon_indices` and excludes the current chart's 21 receiver faces from its own shadow proxy. World model geometry outside the chart remains as the occluder; other inline models continue to obey ericw policy. Probe output now reports receiver-chart faces excluded and surface-policy faces excluded.
+
+This is capture-scene-only geometry. It does not modify the source BSP, original map object, production atlas, Cycles bake implementation or ericw integration. It preserves world geometry outside the active receiver chart as shadow casters. Special ericw modes remain conservatively non-shadowing until model-aware source/hit filtering exists.
+
+### Verification status
+
+- Previous shadow-proxy build `77bbf1c7b7b3e8dc78685bef3465e4efb90bcf50`: CI run `46566245598` succeeded; 337 standalone tests passed; Blender package assembly verified `dist/quake_surface_studio/__init__.py`. Artifact ID `15447428623`, size 364,105 bytes, SHA-256 `602cc3b44734f197b541a457cad08b59b2c21b8f966c841ceb4813b21a724c91`.
+- Corrective receiver-self-shadow exclusion build source commit: `893b12fcd4528174a012a51d76a948e1556743e7`.
+- CI for that exact commit was queued/in progress when this note was written. Do not distribute or claim the new build passes until the exact-head workflow completes and its artifact/package layout is checked.
+- Blender runtime validation of the receiver exclusion remains pending. Re-run the same one-chart E1M1 probe. The key expected new line is `Receiver chart faces excluded from their own shadow proxy: 21`. Compare known diffuse tagged-centre luminance with the previous shadow-on mean `0.000317509`. If it rises materially while retaining world occlusion, the self-shadow diagnosis is confirmed. If it stays dark, investigate legitimate world-geometry occlusion, Sun direction/bias and shadow-map precision next.
+- Production atlas must remain untouched. Missing samples continue to fail closed; do not black-fill.
