@@ -2,12 +2,10 @@
 
 ## Current development build
 
-SLOPGATE **0.21.21** — BSP29 lighting investigation build.
+SLOPGATE **0.21.28** — Blender 5.3 lighting and BSP29 workflow development build.
 
-This candidate fixes Blender 5.3 light-node handling. Blender creates a default light-node setup automatically, and SLOPGATE previously treated that untouched setup as if the user had customized it. It therefore skipped installing the Quake-style Cycles falloff correction, leaving delay-0 and delay-5 lights much brighter near their sources than ericw's intended curves.
+The current candidate includes world-aligned coplanar lightmap charts, classic BSP29 face-edge reconciliation, detached-face texture/lightmap alignment, large-map chart sampling improvements, Enhanced BSPX export corrections, and native Cycles delay-group controls.
 
-SLOPGATE now recognizes only Blender's untouched default light graph as safe to replace. It installs the Quake delay-0 linear and delay-5 soft inverse-square corrections, while preserving genuinely customized light-node graphs. The distance calculation also uses a guarded reciprocal and bounded values to avoid invalid math at extreme distances.
+The current Bake Lightmap operator uses the **Cycles** backend. Eevee is the Live Lights viewport preview; selecting Eevee preview does not switch the bake backend to Eevee. The 0.21.28 source has passed the standalone Python test suite and package assembly in GitHub Actions (330 tests). This does not replace Blender 5.3 GUI/bake validation or in-game checks in Ironwail and the Quake 2021 rerelease.
 
-The e1m1 one-luxel bake failure is **not yet confirmed fixed**. This candidate is the first one intended to exercise the actual Quake Cycles falloff graphs on Blender 5.3; the earlier 0.21.20 native-falloff test did not isolate the graph behavior for already-imported lights. We still need a Blender 5.3 runtime bake to confirm the result.
-
-The world-aligned coplanar lightmap charts, detached-face local-texture export correction, classic BSP29 seam handling, HDR calibration and large-map sampling improvements are retained. Automated tests and package assembly run in GitHub Actions; CI does not replace Blender 5.3 bake or Ironwail runtime testing.
+See [the add-on README](quake_surface_studio%20%28zip%20me%20for%20blender%29/README.md) for version-by-version technical notes and [the SLOPGATE AI handoff](ai%20chat%20history/SLOPGATE_AI_Handoff.md) for current engineering context, verification boundaries and the next test priorities.
