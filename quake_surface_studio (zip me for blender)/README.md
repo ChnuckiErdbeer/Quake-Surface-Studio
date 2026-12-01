@@ -1,4 +1,14 @@
-# SLOPGATE 0.21.28
+# SLOPGATE 0.21.32
+
+## 0.21.32 — opt-in Eevee world-chart lightmap bake
+
+- Adds an opt-in Eevee direct-light/shadow bake backend alongside the existing Cycles bake and Quake Direct solver. Eevee renders supported world-aligned BSP lightmap charts in disposable capture scenes and returns an uncommitted float atlas buffer for validation and transactional commit by the add-on operator.
+- The capture scene uses a temporary camera-visible receiver mesh and a separate shadow-only proxy. The proxy retains world-model occluders, excludes default inline brush models according to the Quake/ericw shadow policy, excludes compiler-only nodraw surfaces, and omits the current receiver chart faces to prevent them from self-shadowing.
+- The current Eevee backend supports world-aligned BSP charts. Bake scopes containing receiver faces with another projection are rejected rather than silently skipped. Partial scopes expand to complete shared charts.
+- Eevee baking currently captures direct lighting and shadows only; diffuse global illumination is not included.
+- Failed or incomplete receiver coverage cancels the operation. The production atlas is not modified until all expected receiver luxels pass validation.
+- Blender 5.3 runtime testing remains essential. CI validates Python/source contracts and package assembly but does not execute the Eevee renderer.
+
 
 ## 0.21.28 — Cycles diffuse tuning and persistent Apply & Save
 
