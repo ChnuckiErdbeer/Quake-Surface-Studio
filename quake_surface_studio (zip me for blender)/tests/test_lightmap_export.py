@@ -205,6 +205,35 @@ class LightmapExportTests(unittest.TestCase):
 
 
 
+    def test_point_to_polygon_edge_distance_reports_nearest_segment_distance(self):
+        polygon = ((0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0))
+        self.assertAlmostEqual(
+            lightmap_export.point_to_polygon_edge_distance_2d((1.0, 1.0), polygon),
+            1.0,
+        )
+        self.assertAlmostEqual(
+            lightmap_export.point_to_polygon_edge_distance_2d((0.5, 0.0), polygon),
+            0.0,
+        )
+        self.assertAlmostEqual(
+            lightmap_export.point_to_polygon_edge_distance_2d((3.0, 1.0), polygon),
+            1.0,
+        )
+
+    def test_point_to_polygon_edge_distance_handles_degenerate_edges(self):
+        polygon = ((0.0, 0.0), (0.0, 0.0), (2.0, 0.0))
+        self.assertAlmostEqual(
+            lightmap_export.point_to_polygon_edge_distance_2d((1.0, 1.0), polygon),
+            1.0,
+        )
+
+    def test_point_to_polygon_edge_distance_rejects_non_finite_input(self):
+        with self.assertRaisesRegex(ValueError, "finite"):
+            lightmap_export.point_to_polygon_edge_distance_2d(
+                (float("nan"), 0.0), ((0.0, 0.0), (1.0, 0.0))
+            )
+
+
 class CoplanarEdgeStitchTests(unittest.TestCase):
     def setUp(self):
         # Two adjacent 16x32 coplanar faces. Edge 1 is shared; its only
