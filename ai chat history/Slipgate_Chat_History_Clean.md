@@ -16486,3 +16486,33 @@ Evidence and implementation history:
 **Important distinction for the active Eevee chart experiment:** This prior Cycles issue is a known source of static-world light loss, and is a strong suspect for the new low-brightness world-chart capture because the disposable capture scene contains the full BSP geometry, including inline-model faces. But the latest E1M1 chart report does not yet prove that these bmodels are responsible for its low test-Sun brightness. Commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds a test-Sun shadow-off comparison, which can establish whether scene shadows generally cause the dim result. Because that comparison disables all test-Sun shadows, it will not by itself isolate inline bmodels from ordinary world geometry. If the shadow-off result is much brighter, the follow-up should compare full geometry against a disposable capture with inline-model faces excluded as shadow casters while retaining world-model geometry. Do not frame the question as an entirely unknown lighting problem; the established bmodel shadow-policy history must guide the next test.
 
 The known 0.21.9 user confirmation applies to the tested Cycles mover case; it is not proof that all Quake mover classes, special ericw shadow keys, or the new Eevee chart-capture backend are correct. Preserve that boundary.
+
+
+## 2026-12-01 — Eevee capture now applies Quake/ericw inline-model shadow policy
+
+### Implementation
+
+The previous Eevee chart capture cloned the BSP mesh as one renderable object. Although the importer had already assigned inline-model material variants for the Cycles shadow-ray path, Eevee capture had not explicitly enforced the model-level shadow policy. The capture now builds a separate temporary **shadow-only proxy** from the disposable BSP copy:
+
+- The visible BSP capture object is set to `visible_shadow = False`.
+- The proxy uses Blender 5.3 Eevee ray visibility: `visible_camera = False`, `visible_shadow = True`. The real map remains camera-visible; the proxy contributes only shadowing.
+- The proxy retains world-model (model 0) faces.
+- Inline bmodel faces are retained only when `bsp.inline_model_shadow_policy(entity)` resolves to `all` (for example `_shadow 1`). Default inline models and `_shadow -1` are excluded from shadow casting. Unmapped model IDs are conservatively excluded and reported.
+- Material surface policy is also applied to the proxy: ordinary render surfaces and `NODRAW_BLOCKER` / blocklight remain shadow casters; compiler-only `NODRAW` faces are removed.
+- The proxy is built from a BMesh copy of the temporary capture mesh. It does not modify the source BSP object or production atlas. Temporary proxy mesh datablocks are included in capture cleanup.
+- Probe output reports retained proxy face count, inline faces excluded by policy, NODRAW faces excluded, caster model IDs and unmapped model IDs.
+- Added pure BSP helper `inline_model_shadow_caster_ids()` and tests for default inline exclusion, explicit `_shadow 1`, world-model retention and unmapped-model fail-closed behavior.
+
+This uses Blender 5.3's documented object ray-visibility controls (camera and shadow) rather than relying on a Cycles-only shader Light Path material trick. Blender API/manual references: `bpy.types.Object.visible_camera` and Eevee Object Properties → Visibility → Ray Visibility. The special ericw modes `_shadowself`, `_shadowworldonly` and `_switchableshadow` are still conservatively excluded from the static-world shadow proxy; exact receiver/source-model filtering for those modes is not implemented.
+
+### Build and verification
+
+- Source commit: `77bbf1c7b7b3e8dc78685bef3465e4efb90bcf50`.
+- Changed files: `bsp.py`, `eevee_lightmap_bake.py`, `tests/test_bsp29.py`.
+- CI run: `46566245598`, job `unittest` succeeded; 337 standalone tests passed; Python compilation and package assembly passed; CI verified `dist/quake_surface_studio/__init__.py`.
+- Blender installer artifact: ID `15447428623`, name `Quake-Surface-Studio-v0.21.28-Blender-Install`, size 364,105 bytes, SHA-256 `602cc3b44734f197b541a457cad08b59b2c21b8f966c841ceb4813b21a724c91`. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46566245598/artifacts/15447428623
+- Blender 5.3 runtime verification of the new proxy has **not** yet been performed. Do not claim the Eevee lighting fix is confirmed until the user runs the E1M1 chart probe with this build.
+
+### Required confirmation probe
+
+Run the same one-chart E1M1 test. Check that the report shows world model 0 in the proxy, expected inline model IDs excluded by policy, and no unmapped model IDs (or investigate any that appear). Compare tagged-luxel luminance against the previous ordinary capture (mean tagged luminance `0.0019226`) and, if the no-shadow control is present, compare shadow-on/off tagged-centre luminance. The production atlas must remain untouched. If the proxy construction raises a Blender API/BMesh error, fix that before interpreting lighting values. A brighter result supports the bmodel policy diagnosis; a similar result means this known shadow issue is corrected in the capture path but another cause of low brightness remains.
