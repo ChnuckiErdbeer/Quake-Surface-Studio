@@ -488,3 +488,8 @@ The purpose is to distinguish map-geometry shadowing from low Sun energy/orienta
 - Installer artifact and checksum: not yet available/verified.
 - Blender runtime test: not yet run by the user for this commit.
 - Production atlas: not modified by the reported probe.
+
+
+### Diagnostic build CI completion — commit a2c1e963
+
+Push workflow `46563878476` completed successfully. Job `unittest` passed Python module compilation, all 335 standalone tests, version read, Blender add-on package assembly, and installer artifact upload. The workflow log explicitly checked `test -f dist/quake_surface_studio/__init__.py`. Artifact: `Quake-Surface-Studio-v0.21.28-Blender-Install`, ID `15446412776`, size 362,276 bytes, SHA-256 `cb69755bb5e835683b74ab4a3126ea2fe54c18faccc99c241cd47e7920ae612d`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46563878476/artifacts/15446412776 . This verifies CI/package assembly only; no Blender 5.3 runtime test has been performed for commit a2c1e963.
