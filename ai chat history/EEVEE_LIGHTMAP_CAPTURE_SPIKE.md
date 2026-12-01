@@ -593,3 +593,32 @@ The first CI run for receiver-face exclusion failed one new standalone test beca
 The shadow proxy's current-chart receiver-face exclusion is included in source commit `893b12fcd4528174a012a51d76a948e1556743e7`; the final test correction is commit `5d1ae458f698382d598c781f1fff75a7f0169089`. The two exact-head GitHub Actions runs `46567957992` (push) and `46567952389` (PR) both succeeded. Each ran Python compilation, **339 standalone tests**, add-on version read, package assembly and artifact upload. The workflow explicitly checked `dist/quake_surface_studio/__init__.py`.
 
 Installer: `Quake-Surface-Studio-v0.21.28-Blender-Install`, artifact ID `15448328365`, size 364,898 bytes, SHA-256 `89576338ddfcbe3c9c183a8e24afce3c25e1358ed6dada2647d30563d86bcd95`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46567957992/artifacts/15448328365 . This is CI/package verification only; the user must still run this build in Blender 5.3. The earlier failed CI runs for the first receiver-exclusion test were caused by an incorrect expected diagnostic category count and produced no install artifact; the test was corrected and both subsequent exact-head runs passed.
+
+## 2026-12-01 — E1M1 receiver-face exclusion retest
+
+The user ran the receiver-exclusion build in Blender 5.3.0 on E1M1, chart 1 (world model 0; atlas origin 314,0). The report confirms:
+- Target chart contains 21 faces and the shadow proxy excludes exactly 21 receiver faces.
+- Proxy size is 6,127 faces; 457 inline-model faces are excluded by ericw policy.
+- Shadow-casting model IDs: [0]; unmapped inline model IDs: none.
+- Production atlas: NOT MODIFIED.
+- 798 sample centres tagged out of 2,301 grid positions. Independent geometric projection finds 892 centres inside receiver polygons; 94 of those are not tagged. 1,409 chart rectangle positions are empty.
+- No out-of-bounds or non-finite samples.
+
+### Main result: receiver self-shadow diagnosis confirmed for this chart
+
+Known diffuse tagged-centre mean luminance is 0.944983 with Sun shadows enabled and 0.984453 with Sun shadows disabled. The shadow-enabled mean is now close to the shadowless control; the catastrophic attenuation from the preceding probe is gone after excluding the exact receiver faces from the shadow proxy. The minimum remains 0, so some individual samples may still be occluded. This is one chart's runtime confirmation, not broad map validation.
+
+### Material values: interpret in linear space
+
+Source base-texture images are tagged sRGB, while the probe writes 32-bit scene-linear EXR. The diagnostic source-buffer mean for slot 7 is 0.170792 (sRGB encoded); applying the sRGB transfer function gives about 0.02472 linear, near the captured unlit albedo mean 0.024968. Slot 48's 0.0992953 maps to about 0.00991 linear, near its captured 0.010961. This strongly suggests the low albedo EXR values are expected colour-space conversion plus dark Quake albedo, not an unexplained 6–10× capture loss. The comparison to a neutral-grey Principled control is not a valid expectation for those textures.
+
+Slot 21 contains only two target faces and records zero tagged centres in its per-slot albedo pass. Treat this as a coverage/sub-luxel question until tested; do not label it a broken texture shader.
+
+### Do not misread the final Combined pass
+
+The report states Current SLOPGATE preview mode = source. The final ordinary Combined render retains that source-preview material graph and is not the live/diffuse bake path. The imported-material test under a deterministic Sun explicitly replaces the temporary copies with diffuse/live material graphs; its tagged-centre luminance mean is 0.0277898. That value is plausible for the dark, linearized Quake textures and should not be compared directly to the 0.65-grey control.
+
+### Next probe
+
+Add a luxel-centre visibility measurement to the target-emission diagnostic. Count projected geometry-valid centres that are visibly covered by the receiver emission, then compare with AOV-tagged centres. This will separate real camera occlusion from AOV/material tagging loss for the 94 missing positions. Retain the strict rule: no production atlas writes and no silent black fill. Test more than one chart before integrating the capture into the bake operator.
+
