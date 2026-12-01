@@ -1379,6 +1379,27 @@ def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, c
     if not source_slots:
         source_slots = [None]
 
+    # Snapshot all polygon slot indices BEFORE clearing the duplicate's slots.
+    # Blender may clamp/reset polygon material_index values as IDMaterials are
+    # removed. Reading them after mesh.materials.clear() can silently remap
+    # every face to slot 0, which breaks real-map shading and target AOV masks.
+    original_polygon_slots = [
+        int(polygon.material_index) for polygon in mesh.polygons
+    ]
+    slot_face_counts = {}
+    slot_target_counts = {}
+    for polygon_index, source_slot in enumerate(original_polygon_slots):
+        normalized_slot = (
+            source_slot if 0 <= source_slot < len(source_slots) else 0
+        )
+        slot_face_counts[normalized_slot] = (
+            slot_face_counts.get(normalized_slot, 0) + 1
+        )
+        if polygon_index in target_polygon_indices:
+            slot_target_counts[normalized_slot] = (
+                slot_target_counts.get(normalized_slot, 0) + 1
+            )
+
     variants = []
     for source_material in source_slots:
         variants.append((
@@ -1391,12 +1412,29 @@ def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, c
         mesh.materials.append(non_target)
         mesh.materials.append(target)
 
-    for polygon in mesh.polygons:
-        source_slot = int(polygon.material_index)
-        if source_slot < 0 or source_slot >= len(variants):
-            source_slot = 0
+    for polygon, original_slot in zip(mesh.polygons, original_polygon_slots):
+        source_slot = (
+            original_slot if 0 <= original_slot < len(variants) else 0
+        )
         is_target = polygon.index in target_polygon_indices
         polygon.material_index = source_slot * 2 + (1 if is_target else 0)
+
+    # Keep an audit trail on the disposable capture object. This lets the probe
+    # prove that original BSP slots (e.g. 7/21/48) map to their correct AOV
+    # variants (15/43/97), instead of merely reporting the remapped indices.
+    duplicate_obj["qss_eevee_material_slot_audit"] = json.dumps({
+        "source_slot_count": len(source_slots),
+        "face_counts": slot_face_counts,
+        "target_face_counts": slot_target_counts,
+        "target_variant_by_source_slot": {
+            str(slot): (slot * 2 + 1)
+            for slot in sorted(slot_target_counts)
+        },
+        "non_target_variant_by_source_slot": {
+            str(slot): (slot * 2)
+            for slot in sorted(slot_face_counts)
+        },
+    }, sort_keys=True)
 
 
 def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_polygon_indices):
@@ -1884,6 +1922,12 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 int(capture_obj.data.polygons[index].material_index)
                 for index in chart["polygon_indices"]
             })
+            try:
+                material_slot_audit = json.loads(
+                    str(capture_obj.get("qss_eevee_material_slot_audit", "{}"))
+                )
+            except (TypeError, ValueError):
+                material_slot_audit = {}
             _configure_capture_scene(scene, frame, output_dir, chart_index)
             camera = _setup_camera(scene, frame, state)
             view_layer = scene.view_layers[0]
@@ -2071,6 +2115,9 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Target geometry camera-Z bounds: {geometry_diagnostics['camera_z_bounds']}",
                 f"  Target face normal dot camera +Z: {geometry_diagnostics['normal_alignment']}",
                 f"  Target polygon material indices: {target_material_indices}",
+                f"  Target source-slot -> temporary AOV slot mapping: {material_slot_audit.get('target_variant_by_source_slot', {})}",
+                f"  Target face counts by original source slot: {material_slot_audit.get('target_face_counts', {})}",
+                f"  All mesh face counts by original source slot: {material_slot_audit.get('face_counts', {})}",
                 f"  Visibility diagnostic RGB min/mean/max: {visibility_stats['min_rgb']:.6g} / {visibility_stats['mean_rgb']:.6g} / {visibility_stats['max_rgb']:.6g}",
                 f"  Visibility diagnostic EXR: {visibility_path}",
                 f"  Sample centres tagged: {tagged}/{expected}",
