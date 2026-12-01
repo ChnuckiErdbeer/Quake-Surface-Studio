@@ -16569,3 +16569,39 @@ The first CI run for receiver-face exclusion failed one new standalone test beca
 The shadow proxy's current-chart receiver-face exclusion is included in source commit `893b12fcd4528174a012a51d76a948e1556743e7`; the final test correction is commit `5d1ae458f698382d598c781f1fff75a7f0169089`. The two exact-head GitHub Actions runs `46567957992` (push) and `46567952389` (PR) both succeeded. Each ran Python compilation, **339 standalone tests**, add-on version read, package assembly and artifact upload. The workflow explicitly checked `dist/quake_surface_studio/__init__.py`.
 
 Installer: `Quake-Surface-Studio-v0.21.28-Blender-Install`, artifact ID `15448328365`, size 364,898 bytes, SHA-256 `89576338ddfcbe3c9c183a8e24afce3c25e1358ed6dada2647d30563d86bcd95`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46567957992/artifacts/15448328365 . This is CI/package verification only; the user must still run this build in Blender 5.3. The earlier failed CI runs for the first receiver-exclusion test were caused by an incorrect expected diagnostic category count and produced no install artifact; the test was corrected and both subsequent exact-head runs passed.
+
+---
+
+## 2026-12-01 — E1M1 Eevee chart 1 receiver self-shadow retest
+
+### User — Blender 5.3.0 probe report
+
+The new report for E1M1 chart 1 (21 receiver faces, world model 0, atlas origin 314,0) shows:
+- Shadow proxy faces: 6,127.
+- Inline-model faces excluded by ericw policy: 457.
+- Receiver chart faces excluded from their own shadow proxy: 21.
+- Shadow-casting BSP model IDs: [0].
+- Unmapped inline BSP model IDs: none.
+- Known diffuse target centres tagged: 798/2,301; projected receiver geometry-valid centres: 892; projected geometry-valid centres not tagged: 94.
+- Empty positions in the rectangular chart grid: 1,409.
+- No out-of-bounds or non-finite values.
+- Production atlas: NOT MODIFIED.
+
+Known diffuse tagged-centre luminance min/mean/max is 0 / 0.944983 / 1.03516 with shadows enabled. The no-shadow comparison is 0.522949 / 0.984453 / 1.03516. This large recovery confirms that removing the 21 target receiver faces from the shadow proxy resolves the near-black self-shadowing on this chart. It does not show that every receiver sample is free of occlusion: the minimum with shadows remains zero.
+
+### Assistant — material and capture-path interpretation
+
+An initial concern that the imported material path remained roughly 34× too dark needs qualification. The comparison was against a neutral 0.65-grey control, whereas the imported Quake base textures are dark. Their image nodes are tagged sRGB; the captures are 32-bit scene-linear EXR. The reported sRGB averages convert approximately as follows:
+- Slot 7: 0.170792 sRGB → 0.02472 linear; captured unlit albedo mean is 0.024968.
+- Slot 48: 0.0992953 sRGB → 0.00991 linear; captured unlit albedo mean is 0.010961.
+
+These close values are consistent with normal colour-space conversion. The low unlit EXR values do not, on their own, demonstrate a shader bug. Slot 21 has two faces but no tagged centres in its isolated albedo pass; this is inconclusive about its shader and may be a sub-luxel coverage issue.
+
+The final ordinary Combined pass reports preview mode = source, so it preserves the source-preview material graph and is not a representative live/diffuse bake result. The separate imported-material test explicitly forces temporary live/diffuse material copies under a known Sun; that is the relevant material-path diagnostic. Its tagged-centre mean luminance is 0.0277898, which is plausible for the dark source albedo and should not be compared directly with neutral grey.
+
+### Assistant — next engineering step
+
+The receiver-shadow cause is confirmed for chart 1. The next unresolved geometric/capture issue is the 94 projected receiver centres that the AOV does not tag (892 projected valid versus 798 tagged). Add sample-centre counts to the target-emission visibility pass, and compare them with AOV coverage. If emission visibility is also missing, investigate camera occlusion by other world faces; if emission sees the receivers but the AOV does not, investigate material/AOV tagging. Keep all missing samples explicit, never black-fill, and leave the production atlas untouched. Expand to additional charts before wiring Eevee into the production bake operator.
+
+The uploaded report did not state its exact source commit or installer identity, so this runtime result is recorded without assigning it to a particular SHA or ZIP.
+
