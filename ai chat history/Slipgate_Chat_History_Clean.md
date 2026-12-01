@@ -16254,3 +16254,30 @@ Commit c8842eecc02f71616cf19a3fe1a4361269b571ec adds projected polygon coverage 
 - The imported-material Combined output under that same known Sun is nonzero but extremely dim: mean 0.000492704 versus 0.308309 for the flat grey control (about 626 times lower). Because the cloned map lights were disabled for this test, their energy conversion is not the cause of this particular dim result. Source material texture/albedo, node inputs, alpha, colour space or other shader settings are now the leading investigation.
 - The restored ordinary capture still reports 0 Combined and 0 AOV, so that path remains a separate unresolved issue. The map-light inventory has 224 enabled POINT lights and 28 enabled SPOT lights, 20 of the latter at zero energy; do not assume all imported lights are healthy merely because they are enabled.
 - The production atlas was not modified. No runtime claims beyond the user's supplied Blender 5.3 report.
+
+
+## 2026-12-01 — Per-material albedo diagnostic implementation
+
+### You
+
+> LEts go!
+
+### Assistant — source change and build
+
+- Inspected the current feature-branch Eevee adapter and extended its actual-map capture diagnostic in commit `78c04a61b5223c489f7c7c87d6b72dd9cd96eefa`.
+- The probe reports active Surface/Principled Base Color source and default, Metallic, Roughness, Alpha, IOR/Coat values and links; image datablock size/source/colour space/alpha mode/file/packed status; Image Texture interpolation/projection/extension and UV/Vector source; plus a small representative pixel-value sample from each image.
+- It creates a temporary material copy per source slot, keeps its original Base Color input graph, redirects the evaluated Base Color into Emission, forces opaque visibility and deliberately ignores source Alpha for this albedo-only diagnostic. A per-material target AOV marks selected faces; all other chart faces are temporarily black. Each material slot is rendered to its own 32-bit OpenEXR and sampled at chart luxel centres.
+- Imported lights are disabled during these unlit captures. Material polygon assignments and map-light visibility are restored in `finally`. No original material, scene, Cycles workflow or production atlas is modified.
+- Existing known-grey control, imported-material known-Sun render and ordinary restored-light Combined/AOV render remain separate tests.
+
+### CI and installer
+
+- Version 0.21.28; source commit `78c04a61b5223c489f7c7c87d6b72dd9cd96eefa`.
+- Push workflow `46555548441` passed compile, standalone tests, version read, add-on package assembly and artifact upload. PR workflow `46555556585` was still in progress when recorded.
+- Artifact ID `15442543364`, size 360,025 bytes, digest `sha256:40bec069dfd4c7d9fe49921437aac4792b431d13953f6e11b1a055cd8dd16118`.
+- Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46555548441/artifacts/15442543364
+- CI package assembly verified `dist/quake_surface_studio/__init__.py` before upload. This is not a Blender runtime test; user validation in Blender 5.3 is required.
+
+### Next user test
+
+Run the existing manual chart capture script against E1M1 and return the report. Interpret per-slot albedo RGB separately from known-Sun lighting and ordinary restored-light capture. Source Alpha is intentionally ignored in the unlit albedo-only render; it remains reported as a separate material property. The production atlas remains untouched.
