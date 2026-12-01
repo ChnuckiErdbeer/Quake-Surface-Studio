@@ -1,11 +1,11 @@
-# Quake-Surface-Studio
+# SLOPGATE
 
 ## Current development build
 
-SLOPGATE **0.21.16** — BSP29-only development build.
+SLOPGATE **0.21.28** — Blender 5.3 lighting and BSP29 workflow development build.
 
-Classic BSP29 export now reconciles matching lightmap samples only along shared coplanar BSP edges, and only when both faces belong to the same model, use identical light styles, and their classic 16-unit luxel grids intersect at the same world-space positions. Non-coplanar joins, differently styled surfaces, unaligned grids, corners and face interiors are left unchanged. Both RGB QLIT and monochrome classic fallback samples are updated.
+The current candidate includes world-aligned coplanar lightmap charts, classic BSP29 face-edge reconciliation, detached-face texture/lightmap alignment, large-map chart sampling improvements, Enhanced BSPX export corrections, and native Cycles delay-group controls.
 
-The detached-face local-texture export correction from 0.21.15 is retained. The earlier 0.21.13 half-luxel rim remains limited to Enhanced BSPX DECOUPLED_LM; it does not change the classic BSP29 fallback.
+The current Bake Lightmap operator uses the **Cycles** backend. Eevee is the Live Lights viewport preview; selecting Eevee preview does not switch the bake backend to Eevee. The 0.21.28 source has passed the standalone Python test suite and package assembly in GitHub Actions (330 tests). This does not replace Blender 5.3 GUI/bake validation or in-game checks in Ironwail and the Quake 2021 rerelease.
 
-Python tests and package assembly are checked in GitHub Actions. Blender 5.3 export/bake and Ironwail/Quake rerelease comparisons are not claimed as runtime-tested until performed.
+See [the add-on README](quake_surface_studio%20%28zip%20me%20for%20blender%29/README.md) for version-by-version technical notes and [the SLOPGATE AI handoff](ai%20chat%20history/SLOPGATE_AI_Handoff.md) for current engineering context, verification boundaries and the next test priorities.
