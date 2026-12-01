@@ -16309,3 +16309,17 @@ Commit 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd routes the actual base texture i
 User ran 0.21.28 build commit 3772ca2 and hit Blender 5.3 TypeError: IDMaterials.append expected Material, received tuple. The realtime-material helper returns a material plus metadata; caller had passed both as a single value. Commit 4d492ea9d705efb16d0d7028c448e2f4cdfbf131 now unpacks those return values, appends the Material only, and keeps metadata for the report. No production atlas/source material changes.
 
 Build 0.21.28 CI run 46559340824 passed (compile, standalone tests, version read, package assembly, artifact upload). Artifact 15445700240, size 360829 bytes, sha256:45cf34f85a59f4d5f511feb6d51c1ad7c72c79b510f2859604dd00d7b77e932e. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46559340824/artifacts/15445700240. Blender runtime still requires user validation.
+
+## 2026-12-01 — E1M1 probe and material-slot remap investigation
+
+User's latest Blender 5.3 report, preview mode source: original chart target faces use material slots 7/21/48; base texture Color outputs feed Mix (Legacy).Color1 and lightmap Color outputs feed Color2. Known diffuse control AOV tags 798 samples; projected geometry estimate 892. Temporary live/diffuse copies under known Sun tag 798 and produce nonzero Combined (mean 0.00902345, max 0.078125). Per-slot albedo tags: slot 7=306 (mean 0.0247375), slot 21=0, slot 48=430 (mean 0.0109566). Zero tagged centres for slot 21 does not establish a black texture image.
+
+Ordinary instrumented capture is still all black with target polygon material indices [1]. Source faces use slots 7/21/48. Investigation found _instrument_mesh_object() clears mesh.materials before reading polygon material_index; slot removal may reset/clamp those indices, causing all faces to be remapped as source slot 0. Fix in commit 2e184560fc27a6eacc3559f8fb699746c3270d8e snapshots all original indices before clearing, remaps using saved indices, and adds a report audit of target/all face counts and source→temporary target slots. Disposable capture only; source mesh, materials, preview and atlas unchanged.
+
+CI push 46561404375 passed compile, standalone tests, version read, package assembly and artifact upload. Add-on 0.21.28. Artifact 15445782429, size 361470 bytes, sha256:bbb09cb7fa7c73455fbea5db5e754c99b67afbc886d2631da1864f53ab503cf9. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46561404375/artifacts/15445782429. Runtime test in Blender 5.3 remains outstanding.
+
+
+## Communication style for future SLOPGATE work
+
+Keep the current "Quake-engineering brain, LAN-party delivery" voice: technically rigorous and exact about what is proven, but friendly, lively and accessible, like a great PC gaming magazine feature or a veteran engine programmer explaining the guts of the renderer to a teammate. Use occasional Quake-flavoured metaphors and light humour, but never let the character obscure the engineering. Explain jargon when it first matters. Be candid about failed probes and uncertainty; distinguish source/CI success from Blender runtime validation. The user explicitly asked to keep this character and add it to the handoff.
+
