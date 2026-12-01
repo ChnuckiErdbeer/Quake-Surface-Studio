@@ -2279,7 +2279,10 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                     for py in range(bottom, bottom + block):
                         for px in range(atlas_x, atlas_x + block):
                             offset = (py * width + px) * 4
-                            atlas[offset:offset + 4] = (*rgb, 1.0)
+                            atlas[offset] = rgb[0]
+                            atlas[offset + 1] = rgb[1]
+                            atlas[offset + 2] = rgb[2]
+                            atlas[offset + 3] = 1.0
                     captured += 1
             if missing_samples:
                 preview = ", ".join(str(item) for item in missing_samples[:8])
