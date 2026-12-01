@@ -853,3 +853,13 @@ User ran the previous albedo diagnostic on E1M1 in Blender 5.3.0. It reported so
 The report also shows 892/2301 chart grid centres geometrically inside target polygons, with 798 AOV-tagged in the known-grey control (798/892, 89.5% of the projected estimate). This is useful but the remaining 94 centres still need pixel/edge/occlusion analysis. The ordinary restored-light capture remains all-black Combined/AOV and is still unresolved; do not infer its cause from the black Principled Base Color.
 
 Corrective diagnostic code committed as 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd: identify the Quake base texture Image Texture by qss_role=base_texture (fallback: non-lightmap image / QSS_TEX image) and route that image's Color output directly to unlit Emission for the per-material albedo render. Report image role and Color-output destinations. The controlled known-Sun test now uses temporary copies switched to the actual live/diffuse state: connect the base texture image to Principled Base Color and disconnect baked-lightmap emission. This isolates real-time diffuse material response without modifying source materials. Report current qss_preview_mode. This is diagnostic only; no production material or atlas changes.
+
+### Corrective diagnostic build verification
+
+- Source commit: 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd.
+- Add-on version: 0.21.28.
+- Push CI run 46557692986: success; Python compilation, standalone tests, version read, Blender folder assembly and artifact upload all passed.
+- PR CI run 46557701591: success.
+- Blender installer artifact ID 15443998124, size 360,720 bytes, digest sha256:606e372ba250e6b50a8ff450583d1cfab30d905083d3ca00b8b29641cecb6093.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46557692986/artifacts/15443998124
+- Package assembly verified dist/quake_surface_studio/__init__.py. No Blender runtime render has been run by the assistant. The user must run the manual E1M1 probe in Blender 5.3.
