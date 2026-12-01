@@ -413,6 +413,101 @@ def _render_target_emission_diagnostic(
 
 
 
+
+
+def _point_in_polygon_2d(point_x, point_y, polygon, epsilon=1e-5):
+    """Boundary-inclusive point-in-polygon test in capture pixel coordinates."""
+    inside = False
+    count = len(polygon)
+    if count < 3:
+        return False
+    previous_x, previous_y = polygon[-1]
+    for current_x, current_y in polygon:
+        dx = current_x - previous_x
+        dy = current_y - previous_y
+        cross = (point_x - previous_x) * dy - (point_y - previous_y) * dx
+        dot = (
+            (point_x - previous_x) * (point_x - current_x)
+            + (point_y - previous_y) * (point_y - current_y)
+        )
+        if abs(cross) <= epsilon and dot <= epsilon:
+            return True
+        if (current_y > point_y) != (previous_y > point_y):
+            intersection_x = (
+                (previous_x - current_x)
+                * (point_y - current_y)
+                / (previous_y - current_y)
+                + current_x
+            )
+            if point_x < intersection_x:
+                inside = not inside
+        previous_x, previous_y = current_x, current_y
+    return inside
+
+
+def _chart_geometry_valid_sample_mask(capture_obj, chart, frame):
+    """Identify chart-grid centres lying on at least one target receiver polygon."""
+    mesh = capture_obj.data
+    world_matrix = capture_obj.matrix_world
+    camera_inverse = frame["camera_matrix"].inverted_safe()
+    raster_width = int(frame["layout"]["width"])
+    raster_height = int(frame["layout"]["height"])
+    pixel_size = float(frame["pixel_size"])
+    projected_polygons = []
+
+    for polygon_index in chart["polygon_indices"]:
+        polygon = mesh.polygons[polygon_index]
+        projected = []
+        for vertex_index in polygon.vertices:
+            world_point = world_matrix @ mesh.vertices[vertex_index].co
+            camera_point = camera_inverse @ world_point
+            projected.append((
+                (raster_width - 1) * 0.5 + camera_point.x / pixel_size,
+                (raster_height - 1) * 0.5 + camera_point.y / pixel_size,
+            ))
+        if len(projected) >= 3:
+            projected_polygons.append(projected)
+
+    valid = set()
+    for sy in range(int(chart["height"])):
+        for sx in range(int(chart["width"])):
+            pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+            if any(
+                _point_in_polygon_2d(pixel_x, pixel_y, polygon)
+                for polygon in projected_polygons
+            ):
+                valid.add((sx, sy))
+    return valid
+
+
+def _map_light_diagnostics(objects):
+    """Summarize actual imported light datablocks without assuming energy units."""
+    grouped = {}
+    for item in objects:
+        if item.type != "LIGHT" or item.data is None:
+            continue
+        entry = grouped.setdefault(item.data.type, {
+            "count": 0, "enabled": 0, "energies": [], "zero_energy": 0
+        })
+        energy = float(getattr(item.data, "energy", 0.0))
+        entry["count"] += 1
+        entry["enabled"] += int(not bool(item.hide_render))
+        entry["energies"].append(energy)
+        entry["zero_energy"] += int(abs(energy) <= 1e-12)
+
+    summary = {}
+    for light_type, entry in sorted(grouped.items()):
+        energies = entry.pop("energies")
+        summary[light_type] = {
+            **entry,
+            "energy_min": min(energies) if energies else 0.0,
+            "energy_mean": sum(energies) / len(energies) if energies else 0.0,
+            "energy_max": max(energies) if energies else 0.0,
+        }
+    return summary
+
+
+
 def _source_material_diagnostics(obj, chart):
     """Describe source material slots used by the chart before temporary overrides."""
     mesh = obj.data
@@ -610,6 +705,157 @@ def _render_known_diffuse_diagnostic(
         }
     finally:
         for index, material_index in original_indices.items():
+            mesh.polygons[index].material_index = material_index
+        for light_obj, was_hidden in original_light_visibility:
+            if light_obj.name in bpy.data.objects:
+                light_obj.hide_render = was_hidden
+        if test_light_obj is not None and test_light_obj.name in bpy.data.objects:
+            test_light_obj.hide_render = True
+
+
+
+
+
+def _make_original_material_aov_copy(source_material, created_materials):
+    """Copy an imported material surface graph and add a white target AOV."""
+    if source_material is None:
+        material = bpy.data.materials.new(
+            "QSS Eevee Imported Null Material Control [Temporary]"
+        )
+        material.use_nodes = True
+        nodes = material.node_tree.nodes
+        nodes.clear()
+        principled = nodes.new("ShaderNodeBsdfPrincipled")
+        output = nodes.new("ShaderNodeOutputMaterial")
+        material.node_tree.links.new(
+            principled.outputs["BSDF"], output.inputs["Surface"]
+        )
+    else:
+        material = source_material.copy()
+        material.name = f"{source_material.name}_QSS_KNOWN_SUN_TEST"
+        material.use_nodes = True
+        if material.node_tree is None:
+            material.use_nodes = True
+
+    aov = material.node_tree.nodes.new("ShaderNodeOutputAOV")
+    aov.name = "QSS Imported Material Target AOV"
+    aov.aov_name = AOV_NAME
+    aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    material.node_tree.update_tag()
+    created_materials.append(material)
+    return material
+
+
+def _render_original_material_under_test_sun(
+    scene, source_obj, capture_obj, chart, frame, compositor,
+    render_layers, output, output_dir, chart_index, state
+):
+    """Test imported source surfaces under deterministic lighting, independent of map lights."""
+    mesh = capture_obj.data
+    original_capture_indices = {
+        index: int(mesh.polygons[index].material_index)
+        for index in chart["polygon_indices"]
+    }
+    source_slots = sorted({
+        int(source_obj.data.polygons[index].material_index)
+        for index in chart["polygon_indices"]
+    })
+    original_light_visibility = [
+        (light_obj, bool(light_obj.hide_render))
+        for light_obj in scene.objects
+        if light_obj.type == "LIGHT"
+    ]
+    test_light_data = None
+    test_light_obj = None
+    images = []
+    try:
+        for light_obj, _was_hidden in original_light_visibility:
+            light_obj.hide_render = True
+
+        material_by_slot = {}
+        for source_slot in source_slots:
+            source_material = (
+                source_obj.data.materials[source_slot]
+                if 0 <= source_slot < len(source_obj.data.materials)
+                else None
+            )
+            material_by_slot[source_slot] = _make_original_material_aov_copy(
+                source_material, state["materials"]
+            )
+            mesh.materials.append(material_by_slot[source_slot])
+
+        for index in chart["polygon_indices"]:
+            source_slot = int(source_obj.data.polygons[index].material_index)
+            mesh.polygons[index].material_index = (
+                len(mesh.materials) - len(material_by_slot)
+                + source_slots.index(source_slot)
+            )
+
+        test_light_data = bpy.data.lights.new(
+            "QSS Eevee Imported Material Test Sun Data [Temporary]", type="SUN"
+        )
+        test_light_data.energy = 5.0
+        if hasattr(test_light_data, "angle"):
+            test_light_data.angle = math.radians(0.5)
+        state.setdefault("lights", []).append(test_light_data)
+        test_light_obj = bpy.data.objects.new(
+            "QSS Eevee Imported Material Test Sun [Temporary]", test_light_data
+        )
+        scene.collection.objects.link(test_light_obj)
+        test_light_obj.location = (
+            frame["center_world"]
+            + frame["camera_z"] * max(
+                frame["world_sample_spacing"] * 8.0, 1.0
+            )
+        )
+        test_light_obj.rotation_euler = frame["camera_matrix"].to_3x3().to_euler()
+        test_light_obj.hide_render = False
+
+        combined_path = os.path.join(
+            output_dir, f"chart_{chart_index:03d}_imported_material_test_sun_combined.exr"
+        )
+        aov_path = os.path.join(
+            output_dir, f"chart_{chart_index:03d}_imported_material_test_sun_aov.exr"
+        )
+        combined = _render_pass(
+            scene, compositor, output, render_layers.outputs["Image"],
+            combined_path,
+            f"QSS Eevee Chart {chart_index:03d} Imported Material Test Sun Combined",
+        )
+        mask_socket = render_layers.outputs.get(AOV_NAME)
+        if mask_socket is None:
+            available = ", ".join(socket.name for socket in render_layers.outputs)
+            raise RuntimeError(
+                f"Imported-material Sun diagnostic has no {AOV_NAME!r} output. "
+                f"Available sockets: {available}"
+            )
+        mask = _render_pass(
+            scene, compositor, output, mask_socket, aov_path,
+            f"QSS Eevee Chart {chart_index:03d} Imported Material Test Sun AOV",
+        )
+        images.extend((combined, mask))
+
+        tagged = 0
+        for sy in range(int(chart["height"])):
+            for sx in range(int(chart["width"])):
+                pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
+                if rgb is not None and all(math.isfinite(value) for value in rgb):
+                    if rgb[0] >= 0.5:
+                        tagged += 1
+        return {
+            "images": images,
+            "combined_path": combined_path,
+            "aov_path": aov_path,
+            "combined_stats": _image_statistics(combined),
+            "aov_stats": _image_statistics(mask),
+            "tagged_samples": tagged,
+            "source_slots": source_slots,
+            "test_light_energy": float(test_light_data.energy),
+            "disabled_map_lights": len(original_light_visibility),
+        }
+    finally:
+        for index, material_index in original_capture_indices.items():
             mesh.polygons[index].material_index = material_index
         for light_obj, was_hidden in original_light_visibility:
             if light_obj.name in bpy.data.objects:
@@ -1135,6 +1381,10 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
             )
             source_material_diagnostics = _source_material_diagnostics(obj, chart)
             source_map_light_count = sum(1 for item in objects if item.type == "LIGHT")
+            map_light_diagnostics = _map_light_diagnostics(objects)
+            geometry_valid_samples = _chart_geometry_valid_sample_mask(
+                capture_obj, chart, frame
+            )
             target_material_indices = sorted({
                 int(capture_obj.data.polygons[index].material_index)
                 for index in chart["polygon_indices"]
@@ -1165,6 +1415,12 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 output, output_dir, chart_index, state
             )
             loaded_images.extend(known_diffuse["images"])
+
+            imported_material_control = _render_original_material_under_test_sun(
+                scene, obj, capture_obj, chart, frame, compositor,
+                render_layers, output, output_dir, chart_index, state
+            )
+            loaded_images.extend(imported_material_control["images"])
 
             combined_path = os.path.join(
                 output_dir, f"chart_{chart_index:03d}_combined.exr"
@@ -1241,6 +1497,13 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Capture scene object count: {len(scene.objects)}; view-layer object count: {len(scene.view_layers[0].objects)}",
                 f"  Capture scene mesh count: {sum(1 for item in scene.objects if item.type == 'MESH')}; map light count: {source_map_light_count}",
                 f"  Capture lights enabled for render after control cleanup: {sum(1 for item in scene.objects if item.type == 'LIGHT' and not item.hide_render)}",
+                "  Imported map light energy diagnostics:",
+                *[
+                    f"    {light_type}: count={entry['count']}; enabled={entry['enabled']}; zero-energy={entry['zero_energy']}; energy min/mean/max={entry['energy_min']:.6g}/{entry['energy_mean']:.6g}/{entry['energy_max']:.6g}"
+                    for light_type, entry in map_light_diagnostics.items()
+                ],
+                f"  Receiver polygon coverage: {len(geometry_valid_samples)}/{int(chart['width']) * int(chart['height'])} chart grid centres lie inside target polygons",
+                f"  Empty chart rectangle positions: {int(chart['width']) * int(chart['height']) - len(geometry_valid_samples)}",
                 "  Original target material slots:",
                 *[
                     f"    slot {item['slot']}: name={item['name']!r}; texture={item['texture']!r}; policy={item['policy']}; render={item['render_method']}; nodes={item['node_count']}; Surface={item['surface']}"
@@ -1252,8 +1515,15 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Known diffuse Combined RGB min/mean/max: {known_diffuse['combined_stats']['min_rgb']:.6g} / {known_diffuse['combined_stats']['mean_rgb']:.6g} / {known_diffuse['combined_stats']['max_rgb']:.6g}",
                 f"  Known diffuse AOV RGB min/mean/max: {known_diffuse['aov_stats']['min_rgb']:.6g} / {known_diffuse['aov_stats']['mean_rgb']:.6g} / {known_diffuse['aov_stats']['max_rgb']:.6g}",
                 f"  Known diffuse target luxel centres tagged: {known_diffuse['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
+                f"  Known diffuse tagged / geometry-valid centres: {known_diffuse['tagged_samples']}/{len(geometry_valid_samples)}",
                 f"  Known diffuse Combined EXR: {known_diffuse['combined_path']}",
                 f"  Known diffuse AOV EXR: {known_diffuse['aov_path']}",
+                f"  Imported materials under known Sun: source slots={imported_material_control['source_slots']}; test light energy={imported_material_control['test_light_energy']:.3f}; map lights disabled={imported_material_control['disabled_map_lights']}",
+                f"  Imported-material test Sun Combined RGB min/mean/max: {imported_material_control['combined_stats']['min_rgb']:.6g} / {imported_material_control['combined_stats']['mean_rgb']:.6g} / {imported_material_control['combined_stats']['max_rgb']:.6g}",
+                f"  Imported-material test Sun AOV RGB min/mean/max: {imported_material_control['aov_stats']['min_rgb']:.6g} / {imported_material_control['aov_stats']['mean_rgb']:.6g} / {imported_material_control['aov_stats']['max_rgb']:.6g}",
+                f"  Imported-material test Sun tagged centres: {imported_material_control['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
+                f"  Imported-material test Sun Combined EXR: {imported_material_control['combined_path']}",
+                f"  Imported-material test Sun AOV EXR: {imported_material_control['aov_path']}",
                 f"  Target polygon vertices: {geometry_diagnostics['vertices']}; in front of camera: {geometry_diagnostics['front_vertices']}; inside frame: {geometry_diagnostics['inside_vertices']}",
                 f"  Target geometry pixel bounds: {geometry_diagnostics['pixel_bounds']}",
                 f"  Target geometry camera-Z bounds: {geometry_diagnostics['camera_z_bounds']}",
