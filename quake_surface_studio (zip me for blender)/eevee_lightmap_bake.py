@@ -508,6 +508,399 @@ def _map_light_diagnostics(objects):
 
 
 
+
+def _socket_value_text(socket):
+    """Format a node input's default value without losing useful precision."""
+    if socket is None:
+        return "<missing socket>"
+    value = getattr(socket, "default_value", None)
+    if value is None:
+        return "<no default>"
+    try:
+        if hasattr(value, "__len__") and not isinstance(value, str):
+            return "(" + ", ".join(f"{float(item):.6g}" for item in value) + ")"
+        return f"{float(value):.6g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _socket_source_text(socket):
+    """Describe the node/socket feeding an input, or its unlinked default."""
+    if socket is None:
+        return "<missing socket>"
+    links = list(socket.links)
+    if not links:
+        return f"unlinked; default={_socket_value_text(socket)}"
+    sources = []
+    for link in links:
+        node = link.from_node
+        detail = f"{node.bl_idname}:{node.name}.{link.from_socket.name}"
+        if node.type == "UVMAP":
+            detail += f" [uv_map={getattr(node, 'uv_map', '')!r}]"
+        elif node.type == "TEX_COORD":
+            detail += " [Texture Coordinate output]"
+        sources.append(detail)
+    return "linked from " + "; ".join(sources)
+
+
+def _image_pixel_sample_statistics(image, grid_size=16):
+    """Sample a small regular grid; avoid copying an entire potentially large image."""
+    if image is None:
+        return {"available": False, "reason": "no image datablock"}
+    width, height = (int(image.size[0]), int(image.size[1]))
+    if width <= 0 or height <= 0:
+        return {"available": False, "reason": "image has no loaded pixel dimensions"}
+    try:
+        pixels = image.pixels
+        channels = int(image.channels)
+        samples = []
+        sample_width = min(int(grid_size), width)
+        sample_height = min(int(grid_size), height)
+        for gy in range(sample_height):
+            y = round(gy * (height - 1) / max(1, sample_height - 1))
+            for gx in range(sample_width):
+                x = round(gx * (width - 1) / max(1, sample_width - 1))
+                offset = (y * width + x) * channels
+                rgb = tuple(float(pixels[offset + channel]) for channel in range(3))
+                if all(math.isfinite(value) for value in rgb):
+                    samples.extend(rgb)
+        if not samples:
+            return {"available": False, "reason": "no finite RGB samples"}
+        return {
+            "available": True,
+            "sample_pixels": len(samples) // 3,
+            "min_rgb": min(samples),
+            "mean_rgb": sum(samples) / len(samples),
+            "max_rgb": max(samples),
+        }
+    except Exception as exc:
+        return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _material_shader_diagnostic_lines(material, slot):
+    """Inspect the active surface, Principled inputs and image/UV links."""
+    lines = []
+    if material is None:
+        return [f"    slot {slot}: no material datablock"]
+    if not material.use_nodes or material.node_tree is None:
+        return [f"    slot {slot} ({material.name}): nodes disabled; no shader graph"]
+    nodes = material.node_tree.nodes
+    output = next(
+        (
+            node for node in nodes
+            if node.type == "OUTPUT_MATERIAL" and node.is_active_output
+        ),
+        None,
+    )
+    if output is None:
+        output = next((node for node in nodes if node.type == "OUTPUT_MATERIAL"), None)
+    surface_links = list(output.inputs["Surface"].links) if output is not None else []
+    surface_node = surface_links[0].from_node if surface_links else None
+    principled_nodes = [node for node in nodes if node.type == "BSDF_PRINCIPLED"]
+    principled = (
+        surface_node if surface_node is not None and surface_node.type == "BSDF_PRINCIPLED"
+        else (principled_nodes[0] if len(principled_nodes) == 1 else None)
+    )
+    surface_description = (
+        f"{surface_node.bl_idname}:{surface_node.name}"
+        if surface_node is not None else "<no linked Surface shader>"
+    )
+    lines.append(
+        f"    slot {slot} ({material.name}): active Surface={surface_description}; "
+        f"Principled nodes={len(principled_nodes)}"
+    )
+    if principled is not None:
+        lines.append(
+            f"      Base Color: {_socket_value_text(principled.inputs.get('Base Color'))}; "
+            f"{_socket_source_text(principled.inputs.get('Base Color'))}"
+        )
+        for input_name in ("Metallic", "Roughness", "Alpha", "IOR", "Coat Weight"):
+            socket = principled.inputs.get(input_name)
+            if socket is not None:
+                lines.append(
+                    f"      {input_name}: {_socket_value_text(socket)}; "
+                    f"{_socket_source_text(socket)}"
+                )
+    else:
+        lines.append("      Principled Base Color source: unavailable (no unique Principled node)")
+
+    image_nodes = [node for node in nodes if node.type == "TEX_IMAGE"]
+    if not image_nodes:
+        lines.append("      Image Texture nodes: none")
+    for node in image_nodes:
+        image = node.image
+        vector_source = _socket_source_text(node.inputs.get("Vector"))
+        if image is None:
+            lines.append(
+                f"      Image node {node.name!r}: image datablock missing; "
+                f"interpolation={node.interpolation}; Vector={vector_source}"
+            )
+            continue
+        raw_path = str(getattr(image, "filepath", "") or "")
+        absolute_path = bpy.path.abspath(raw_path) if raw_path else ""
+        packed = bool(getattr(image, "packed_file", None)) or bool(
+            getattr(image, "packed_files", ())
+        )
+        exists = bool(absolute_path and os.path.isfile(absolute_path))
+        pixel_stats = _image_pixel_sample_statistics(image)
+        pixel_summary = (
+            f"sample RGB min/mean/max="
+            f"{pixel_stats['min_rgb']:.6g}/{pixel_stats['mean_rgb']:.6g}/"
+            f"{pixel_stats['max_rgb']:.6g} ({pixel_stats['sample_pixels']} pixels)"
+            if pixel_stats.get("available")
+            else f"pixel sample unavailable: {pixel_stats.get('reason', 'unknown')}"
+        )
+        lines.append(
+            f"      Image node {node.name!r}: image={image.name!r}; "
+            f"size={tuple(int(value) for value in image.size)}; "
+            f"source={image.source}; colorspace={image.colorspace_settings.name!r}; "
+            f"alpha_mode={getattr(image, 'alpha_mode', '<unknown>')}; "
+            f"packed={packed}; file_exists={exists}; filepath={raw_path!r}"
+        )
+        lines.append(
+            f"        interpolation={node.interpolation}; projection={node.projection}; "
+            f"extension={node.extension}; Vector={vector_source}; {pixel_summary}"
+        )
+    return lines
+
+
+def _rgb_sample_statistics(samples):
+    """Return channel-value statistics for a collection of RGB luxel samples."""
+    finite = [
+        float(value)
+        for rgb in samples
+        for value in rgb
+        if math.isfinite(float(value))
+    ]
+    if not finite:
+        return {"samples": len(samples), "min_rgb": 0.0, "mean_rgb": 0.0, "max_rgb": 0.0}
+    return {
+        "samples": len(samples),
+        "min_rgb": min(finite),
+        "mean_rgb": sum(finite) / len(finite),
+        "max_rgb": max(finite),
+    }
+
+
+def _make_constant_emission_aov_material(name, emission_color, aov_value, created_materials):
+    """Create an opaque unlit diagnostic material for non-selected chart faces."""
+    material = bpy.data.materials.new(name)
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    nodes.clear()
+    emission = nodes.new("ShaderNodeEmission")
+    emission.inputs["Color"].default_value = (*emission_color, 1.0)
+    emission.inputs["Strength"].default_value = 1.0
+    output = nodes.new("ShaderNodeOutputMaterial")
+    material.node_tree.links.new(emission.outputs["Emission"], output.inputs["Surface"])
+    aov = nodes.new("ShaderNodeOutputAOV")
+    aov.aov_name = AOV_NAME
+    aov.inputs["Color"].default_value = (aov_value, aov_value, aov_value, 1.0)
+    material.node_tree.update_tag()
+    created_materials.append(material)
+    return material
+
+
+def _make_albedo_emission_aov_material(source_material, slot, created_materials):
+    """Copy a source graph, route its Principled Base Color to unlit emission, ignore alpha."""
+    if source_material is None:
+        raise RuntimeError("source material slot is empty")
+    material = source_material.copy()
+    material.name = f"{source_material.name}_QSS_ALBEDO_PROBE"
+    material.use_nodes = True
+    tree = material.node_tree
+    if tree is None:
+        raise RuntimeError("source material has no node tree")
+    nodes = tree.nodes
+    output = next(
+        (
+            node for node in nodes
+            if node.type == "OUTPUT_MATERIAL" and node.is_active_output
+        ),
+        None,
+    )
+    if output is None:
+        output = next((node for node in nodes if node.type == "OUTPUT_MATERIAL"), None)
+    if output is None:
+        output = nodes.new("ShaderNodeOutputMaterial")
+
+    surface_links = list(output.inputs["Surface"].links)
+    surface_node = surface_links[0].from_node if surface_links else None
+    if surface_node is not None and surface_node.type == "BSDF_PRINCIPLED":
+        principled = surface_node
+    else:
+        principled_nodes = [node for node in nodes if node.type == "BSDF_PRINCIPLED"]
+        if len(principled_nodes) != 1:
+            raise RuntimeError(
+                "could not identify one Principled BSDF feeding the active Material Output"
+            )
+        principled = principled_nodes[0]
+
+    base_color = principled.inputs.get("Base Color")
+    if base_color is None:
+        raise RuntimeError("Principled BSDF has no Base Color input")
+    base_links = list(base_color.links)
+    emission = nodes.new("ShaderNodeEmission")
+    emission.name = f"QSS Slot {slot} Albedo Emission"
+    emission.inputs["Strength"].default_value = 1.0
+    if base_links:
+        # Preserve the source texture/procedural network and only redirect its
+        # evaluated Base Color output into an unlit shader.
+        tree.links.new(base_links[0].from_socket, emission.inputs["Color"])
+        base_source = _socket_source_text(base_color)
+    else:
+        emission.inputs["Color"].default_value = base_color.default_value
+        base_source = f"unlinked Principled Base Color default={_socket_value_text(base_color)}"
+
+    for link in list(output.inputs["Surface"].links):
+        tree.links.remove(link)
+    tree.links.new(emission.outputs["Emission"], output.inputs["Surface"])
+
+    # This diagnostic intentionally isolates albedo: source Alpha is reported
+    # separately but does not discard pixels in the albedo-only measurement.
+    try:
+        material.surface_render_method = "OPAQUE"
+    except (AttributeError, TypeError, ValueError):
+        pass
+    try:
+        material.blend_method = "OPAQUE"
+    except (AttributeError, TypeError, ValueError):
+        pass
+
+    aov = nodes.new("ShaderNodeOutputAOV")
+    aov.name = f"QSS Slot {slot} Albedo Target AOV"
+    aov.aov_name = AOV_NAME
+    aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    tree.update_tag()
+    created_materials.append(material)
+    return material, {
+        "base_color_source": base_source,
+        "principled_node": principled.name,
+        "alpha_ignored": True,
+    }
+
+
+def _render_material_albedo_diagnostics(
+    scene, source_obj, capture_obj, chart, frame, compositor,
+    render_layers, output, output_dir, chart_index, state
+):
+    """Render one unlit, per-material Base Color capture for each source slot."""
+    mesh = capture_obj.data
+    original_indices = {
+        index: int(mesh.polygons[index].material_index)
+        for index in chart["polygon_indices"]
+    }
+    source_slots = sorted({
+        int(source_obj.data.polygons[index].material_index)
+        for index in chart["polygon_indices"]
+    })
+    original_light_visibility = [
+        (light_obj, bool(light_obj.hide_render))
+        for light_obj in scene.objects
+        if light_obj.type == "LIGHT"
+    ]
+    images = []
+    results = []
+    black_material = _make_constant_emission_aov_material(
+        "QSS Eevee Unselected Albedo Probe Faces [Temporary]",
+        (0.0, 0.0, 0.0), 0.0, state["materials"]
+    )
+    mesh.materials.append(black_material)
+    black_slot = len(mesh.materials) - 1
+
+    try:
+        for light_obj, _was_hidden in original_light_visibility:
+            light_obj.hide_render = True
+
+        for source_slot in source_slots:
+            source_material = (
+                source_obj.data.materials[source_slot]
+                if 0 <= source_slot < len(source_obj.data.materials)
+                else None
+            )
+            try:
+                albedo_material, material_info = _make_albedo_emission_aov_material(
+                    source_material, source_slot, state["materials"]
+                )
+            except Exception as exc:
+                results.append({
+                    "slot": source_slot,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                continue
+
+            mesh.materials.append(albedo_material)
+            albedo_slot = len(mesh.materials) - 1
+            for polygon_index in chart["polygon_indices"]:
+                polygon_source_slot = int(
+                    source_obj.data.polygons[polygon_index].material_index
+                )
+                mesh.polygons[polygon_index].material_index = (
+                    albedo_slot if polygon_source_slot == source_slot else black_slot
+                )
+
+            combined_path = os.path.join(
+                output_dir,
+                f"chart_{chart_index:03d}_material_slot_{source_slot}_albedo.exr",
+            )
+            aov_path = os.path.join(
+                output_dir,
+                f"chart_{chart_index:03d}_material_slot_{source_slot}_albedo_aov.exr",
+            )
+            try:
+                combined = _render_pass(
+                    scene, compositor, output, render_layers.outputs["Image"],
+                    combined_path,
+                    f"QSS Eevee Chart {chart_index:03d} Slot {source_slot} Albedo",
+                )
+                mask_socket = render_layers.outputs.get(AOV_NAME)
+                if mask_socket is None:
+                    raise RuntimeError(f"Render Layers node has no {AOV_NAME!r} output")
+                mask = _render_pass(
+                    scene, compositor, output, mask_socket, aov_path,
+                    f"QSS Eevee Chart {chart_index:03d} Slot {source_slot} Albedo AOV",
+                )
+                images.extend((combined, mask))
+                tagged_rgb = []
+                for sy in range(int(chart["height"])):
+                    for sx in range(int(chart["width"])):
+                        pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                        mask_rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
+                        if mask_rgb is None or not all(
+                            math.isfinite(value) for value in mask_rgb
+                        ) or mask_rgb[0] < 0.5:
+                            continue
+                        color_rgb = _sample_image_rgb(combined, pixel_x, pixel_y)
+                        if color_rgb is not None and all(
+                            math.isfinite(value) for value in color_rgb
+                        ):
+                            tagged_rgb.append(color_rgb)
+                results.append({
+                    "slot": source_slot,
+                    "material_name": source_material.name if source_material else "<None>",
+                    "material_info": material_info,
+                    "tagged_rgb": _rgb_sample_statistics(tagged_rgb),
+                    "aov_stats": _image_statistics(mask),
+                    "combined_stats": _image_statistics(combined),
+                    "combined_path": combined_path,
+                    "aov_path": aov_path,
+                })
+            except Exception as exc:
+                results.append({
+                    "slot": source_slot,
+                    "material_name": source_material.name if source_material else "<None>",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+    finally:
+        for index, material_index in original_indices.items():
+            mesh.polygons[index].material_index = material_index
+        for light_obj, was_hidden in original_light_visibility:
+            if light_obj.name in bpy.data.objects:
+                light_obj.hide_render = was_hidden
+
+    return {"images": images, "results": results, "disabled_map_lights": len(original_light_visibility)}
+
+
 def _source_material_diagnostics(obj, chart):
     """Describe source material slots used by the chart before temporary overrides."""
     mesh = obj.data
@@ -527,6 +920,7 @@ def _source_material_diagnostics(obj, chart):
                 "surface": "<no material>",
                 "render_method": "<default>",
                 "node_count": 0,
+                "shader_details": [f"    slot {slot}: no material datablock"],
             })
             continue
 
@@ -571,6 +965,7 @@ def _source_material_diagnostics(obj, chart):
             "surface": surface,
             "render_method": str(render_method),
             "node_count": node_count,
+            "shader_details": _material_shader_diagnostic_lines(material, slot),
         })
     return result
 
@@ -1422,6 +1817,15 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
             )
             loaded_images.extend(imported_material_control["images"])
 
+            # Replace scene lighting with direct, unlit Base Color evaluation
+            # one source material at a time. This preserves the source texture/
+            # procedural input network while bypassing Principled lighting.
+            albedo_diagnostics = _render_material_albedo_diagnostics(
+                scene, obj, capture_obj, chart, frame, compositor,
+                render_layers, output, output_dir, chart_index, state
+            )
+            loaded_images.extend(albedo_diagnostics["images"])
+
             combined_path = os.path.join(
                 output_dir, f"chart_{chart_index:03d}_combined.exr"
             )
@@ -1509,6 +1913,12 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                     f"    slot {item['slot']}: name={item['name']!r}; texture={item['texture']!r}; policy={item['policy']}; render={item['render_method']}; nodes={item['node_count']}; Surface={item['surface']}"
                     for item in source_material_diagnostics
                 ],
+                "  Original material shader inputs and texture links:",
+                *[
+                    line
+                    for item in source_material_diagnostics
+                    for line in item["shader_details"]
+                ],
                 f"  Known diffuse control material: opaque Principled; base=(0.65,0.65,0.65); roughness=1.0; Metallic=0.0; AOV={AOV_NAME}=white",
                 f"  Known diffuse test light: {known_diffuse['test_light_type']}; energy={known_diffuse['test_light_energy']:.3f}; angle={known_diffuse['test_light_angle_degrees']:.3f} degrees",
                 f"  Map lights disabled during known diffuse control: {known_diffuse['disabled_map_lights']}",
@@ -1524,6 +1934,34 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Imported-material test Sun tagged centres: {imported_material_control['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
                 f"  Imported-material test Sun Combined EXR: {imported_material_control['combined_path']}",
                 f"  Imported-material test Sun AOV EXR: {imported_material_control['aov_path']}",
+                f"  Unlit Base Color captures (per source slot; source Alpha ignored; material forced OPAQUE):",
+                f"    Map lights disabled during albedo capture: {albedo_diagnostics['disabled_map_lights']}",
+                *[
+                    (
+                        f"    slot {item['slot']} ({item.get('material_name', '<unknown>')}): "
+                        f"ERROR {item['error']}"
+                    )
+                    if "error" in item
+                    else (
+                        f"    slot {item['slot']} ({item['material_name']}): "
+                        f"Base Color source={item['material_info']['base_color_source']}; "
+                        f"tagged centres={item['tagged_rgb']['samples']}/{int(chart['width']) * int(chart['height'])}; "
+                        f"tagged RGB min/mean/max={item['tagged_rgb']['min_rgb']:.6g}/"
+                        f"{item['tagged_rgb']['mean_rgb']:.6g}/{item['tagged_rgb']['max_rgb']:.6g}; "
+                        f"full image mean={item['combined_stats']['mean_rgb']:.6g}"
+                    )
+                    for item in albedo_diagnostics["results"]
+                ],
+                *[
+                    f"      slot {item['slot']} Albedo EXR: {item['combined_path']}"
+                    for item in albedo_diagnostics["results"]
+                    if "combined_path" in item
+                ],
+                *[
+                    f"      slot {item['slot']} Albedo AOV EXR: {item['aov_path']}"
+                    for item in albedo_diagnostics["results"]
+                    if "aov_path" in item
+                ],
                 f"  Target polygon vertices: {geometry_diagnostics['vertices']}; in front of camera: {geometry_diagnostics['front_vertices']}; inside frame: {geometry_diagnostics['inside_vertices']}",
                 f"  Target geometry pixel bounds: {geometry_diagnostics['pixel_bounds']}",
                 f"  Target geometry camera-Z bounds: {geometry_diagnostics['camera_z_bounds']}",
