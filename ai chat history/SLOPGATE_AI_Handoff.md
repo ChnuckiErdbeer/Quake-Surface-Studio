@@ -875,7 +875,7 @@ Verification: add-on 0.21.28. Push CI run 46559340824 completed success. Python 
 
 ## Communication style for future SLOPGATE work
 
-Keep the current "Quake-engineering brain, LAN-party delivery" voice: technically rigorous and exact about what is proven, but friendly, lively and accessible, like a great PC gaming magazine feature or a veteran engine programmer explaining the guts of the renderer to a teammate. Use occasional Quake-flavoured metaphors and light humour, but never let the character obscure the engineering. Explain jargon when it first matters. Be candid about failed probes and uncertainty; distinguish source/CI success from Blender runtime validation. The user explicitly asked to keep this character and add it to the handoff.
+Write for game enthusiasts in an informed game-magazine style: lively, clear and technically grounded. Explain rendering and Quake-specific jargon when it first matters. Avoid exaggerated role-play, invented developer personas, and imitation of named people. Keep the engineering precise; clearly distinguish source inspection, automated tests, user-reported runtime results and unverified hypotheses.
 
 ## 2026-12-01 — E1M1 source-preview probe and material-slot instrumentation fix
 
@@ -1094,3 +1094,63 @@ This verifies source CI and package assembly only. No Blender runtime test has y
 - **Critical source audit caveat:** PR #7 head inspected 2026-12-01 is `e840cad9ebcb2fa4625e43652f4a4ca993f3f811`. Current branch `addon.py` expects `bake_world_charts()` to return production atlas fields (`pixels`, dimensions, receiver face list, captured/expected luxels), but the branch's `eevee_lightmap_bake.py` currently has an experimental-probe module header and returns diagnostic report/output paths/counts instead. This source contract mismatch must be resolved and exact installer contents verified before further code edits or packaging. Do not assume the user's installed ZIP exactly matches this branch snapshot.
 - User's updated style preference: accessible, technically sound game-magazine writing for game enthusiasts. Do not use the prior Carmack/Romero persona framing or exaggerated role-play.
 - Detailed dialogue/result appended to `ai chat history/Slipgate_Chat_History_Clean.md` in commit `12e8939012766810a896ba3eb810c21920eac4d6`.
+
+
+## 2026-12-01 — Correct active branch and current build: SLOPGATE 0.21.32
+
+The previous handoff section records the user's 0.21.31 test. The active source branch inspected after that report is **feature/eevee-chart-lightmap-bake**, not fix/0.21.17-world-aligned-lightmap-charts.
+
+### Current source/build identity
+
+- Active branch: `feature/eevee-chart-lightmap-bake`.
+- Branch head at this inspection: `9d8b0460b192f9391c09bcd4c43742cb0f79fe29` (2026-12-01 05:25 UTC, “docs: update handoff with 0.21.31 Eevee feedback”).
+- Add-on manifest version: **0.21.32**. The version-setting source commit is `e840cad9ebcb2fa4625e43652f4a4ca993f3f811`.
+- The earlier `experiment/eevee-lightmap-capture-spike` branch remains at 0.21.28. The `fix/0.21.17-world-aligned-lightmap-charts` branch inspected in the previous session also remains at 0.21.28. Do not use either as the latest source baseline.
+- Eevee bake implementation lives in `quake_surface_studio (zip me for blender)/eevee_lightmap_bake.py`; the production operator integration is in `addon.py`.
+- In current `addon.py`, the bake operator selects `_execute_eevee_object_mode()` when `scene.qss_bake_backend == 'EEVEE'`; otherwise it retains the Cycles path. Eevee is therefore an actual opt-in bake backend in this branch, not merely a viewport preview.
+- Current `eevee_lightmap_bake.bake_world_charts()` returns the uncommitted atlas pixel buffer, dimensions, receiver-face list, captured/expected luxel counts, chart count and duration. The add-on validates those results, creates a temporary image for validation/calibration, and only then merges or writes to the production atlas. Exceptions cancel the operation; the surrounding image-undo transaction rolls back. The module-level docstring still says the experimental adapter is “not wired into the production bake operator yet”; that sentence is stale and should be corrected in a documentation-only cleanup.
+- The Eevee backend currently supports world-aligned BSP lightmap charts. It rejects receiver faces in the requested scope that use a different projection. Selected-face scope includes the intersecting complete world chart(s), because coplanar faces share the same chart lattice. Eevee capture is direct lighting/shadows only; diffuse GI is not included.
+- The 0.21.31 source-audit note below saying that `bake_world_charts()` was missing and that the module returned diagnostic report fields is historical and **superseded by the 0.21.32 source**. Do not carry that mismatch forward as a current defect.
+
+### 0.21.31 and 0.21.32 changes relevant to the current failure
+
+- **0.21.31:** the build notes record an Eevee partial-bake scope correction. The user then reported two separate Blender 5.3 failures: (1) `can only assign array (not "tuple") to array slice`; and (2) the 17-receiver-luxel chart-coverage failure recorded below.
+- **0.21.32:** commit `9c173fbee92691f608be767ac3f99a93775766eb` is titled “Fix Eevee atlas float-array pixel writes” and addresses the tuple/array pixel-write issue. The 0.21.32 version-setting commit is `e840cad9ebcb2fa4625e43652f4a4ca993f3f811`.
+- The float-array write correction is separate from the receiver-coverage failure. The current capture code still collects geometry-valid chart sample centres, reads the Combined render and receiver AOV at each centre, and counts a receiver as missing when a sample is out of the image / unavailable or the receiver AOV does not reach the 0.5 threshold. It raises the same “could not capture … receiver luxels” error if any expected receiver sample is missing.
+- No user Blender 5.3 result for 0.21.32 has been recorded yet. Do not claim the 17 missing luxels are fixed merely because the tuple/array write correction passed CI.
+
+### 0.21.32 CI and installer
+
+- Latest inspected QSS workflow run: `46582796282`, exact branch head `9d8b0460b192f9391c09bcd4c43742cb0f79fe29`, success.
+- Python module compilation passed; **339 standalone tests passed**; Blender add-on package assembly and installer upload passed. CI verified that the install package contains `dist/quake_surface_studio/__init__.py`.
+- Installer artifact: `Quake-Surface-Studio-v0.21.32-Blender-Install`, artifact ID `15455970908`, 369,253 bytes, SHA-256 `434dd3defd404094ca7fb9fa4a5c281e30ee05141a8b437ad202ebf3e9f3d641`, expiry 2027-03-01.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46582796282/artifacts/15455970908
+- CI verifies Python/source contracts and package assembly, not an actual Blender Eevee render/bake.
+
+### Current unresolved test — 17 receiver luxels in chart 1
+
+The user-provided 0.21.31 result is:
+
+> Eevee bake failed; the atlas was not committed: Eevee could not capture 17 receiver luxels in chart 1 (first: (0, 0), (6, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6)). The production atlas was not modified.
+
+Facts:
+- The production atlas remained unchanged, as required. Preserve this fail-closed behaviour.
+- The first eight reported positions are clustered on chart 1's outer row/column. Treat this as a coordinate/raster/coverage clue, not a root-cause diagnosis.
+- This is not the earlier empty-chart-rectangle confusion. The production bake path first computes `valid_samples` using `_chart_geometry_valid_sample_mask()`, then checks only those projected geometry-valid centres against the rendered receiver AOV and Combined image. A sample is marked missing when the AOV sample is unavailable or its red channel is below 0.5 (or the render sample cannot be read).
+- The error message is still present in the current 0.21.32 validator. The separate 0.21.32 float-array write fix does not establish that sample coverage now passes.
+- No complete `QSS Eevee Chart Capture Report` from the 17-luxel failure is recorded in this handoff. The first-eight coordinate preview alone is insufficient to identify whether the fault is geometry projection, pixel-centre alignment, raster coverage, AOV coverage or a valid geometry sample lying on a rasterized edge.
+
+### Next test and investigation order
+
+1. Re-test the same map/chart in **0.21.32** with Blender 5.3. Record the installed artifact/version and capture the full `QSS Eevee Chart Capture Report`; do not infer 0.21.32 behaviour from the 0.21.31 result.
+2. If the same samples fail, record for every missing `(sx, sy)`: geometry-valid membership, `_chart_sample_pixel()` result, render width/height, Combined RGB availability/value, AOV RGB availability/value, and the projected polygon edge distance. Include nearby successful samples for comparison.
+3. Compare the receiver AOV to the target-emission visibility AOV at exactly the same chart centres. If visibility tags a position but receiver AOV does not, investigate material/AOV evaluation. If neither tags it, inspect raster edge coverage and geometry-to-pixel coordinate conventions.
+4. Inspect the chart frame/layout and pixel-centre mapping before altering `guard_pixels`, `sample_spacing`, polygon epsilon or the AOV threshold. Do not hide misses by lowering the threshold or black-filling.
+5. Keep the production atlas transaction untouched until every geometry-valid receiver sample passes. Keep Cycles and Quake Direct behaviour unchanged while the Eevee path is investigated.
+
+### Documentation/source cleanup flags
+
+- Update the add-on README version heading from 0.21.28 to 0.21.32 and document the opt-in Eevee world-chart bake backend plus its current chart/projection limitation.
+- Update the repository-root README, which still advertises 0.21.21.
+- Correct the stale module docstring in `eevee_lightmap_bake.py` that says the module is not wired into the production bake operator.
+- Preserve the detailed 0.21.31 user test record above. Do not rewrite it as a 0.21.32 runtime test.
