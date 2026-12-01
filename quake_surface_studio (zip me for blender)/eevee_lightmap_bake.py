@@ -1461,12 +1461,15 @@ def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, c
     }, sort_keys=True)
 
 
-def _build_eevee_shadow_proxy(bsp_obj, capture_obj, capture_scene, created_meshes):
+def _build_eevee_shadow_proxy(
+    bsp_obj, capture_obj, capture_scene, created_meshes,
+    excluded_receiver_face_indices=(),
+):
     """Create camera-invisible, policy-filtered Eevee shadow geometry.
 
     The visible BSP copy is removed from shadow casting. This proxy retains
     world-model faces and explicitly opted-in inline bmodels, while filtering
-    NODRAW surfaces and preserving NODRAW_BLOCKER (blocklight) faces.
+    the current chart's receiver faces and non-blocking Quake surfaces.
     """
     source_mesh = capture_obj.data
     model_attribute = source_mesh.attributes.get("qss_bsp_model_id")
@@ -1480,39 +1483,39 @@ def _build_eevee_shadow_proxy(bsp_obj, capture_obj, capture_scene, created_meshe
         model_entities = json.loads(str(bsp_obj.get("qss_inline_model_entities", "{}") or "{}"))
     except (TypeError, ValueError):
         model_entities = {}
+
     model_ids = [int(item.value) for item in model_attribute.data]
-    caster_ids, policy_by_model, unmapped_ids = bsp.inline_model_shadow_caster_ids(
-        model_ids, model_entities
+    surface_shadow_flags = []
+    for polygon in source_mesh.polygons:
+        slot = int(polygon.material_index)
+        material = source_mesh.materials[slot] if 0 <= slot < len(source_mesh.materials) else None
+        policy = str(
+            material.get("qss_surface_policy", surface_policy.POLICY_RENDER)
+        ) if material else surface_policy.POLICY_RENDER
+        surface_shadow_flags.append(surface_policy.policy_casts_light_shadow(policy))
+
+    keep_mask, face_counts, policy_by_model, unmapped_ids = (
+        bsp.eevee_shadow_proxy_face_mask(
+            model_ids,
+            surface_shadow_flags,
+            model_entities,
+            excluded_receiver_face_indices,
+        )
     )
 
     bm = bmesh.new()
     try:
         bm.from_mesh(source_mesh)
-        model_layer = bm.faces.layers.int.get("qss_bsp_model_id")
-        if model_layer is None:
-            raise RuntimeError("The BSP model-ID face layer is unavailable in the Eevee shadow proxy.")
-
-        keep_faces = 0
-        excluded_inline_faces = 0
-        excluded_nodraw_faces = 0
-        for face in list(bm.faces):
-            model_id = int(face[model_layer])
-            slot = int(face.material_index)
-            material = (
-                source_mesh.materials[slot]
-                if 0 <= slot < len(source_mesh.materials) else None
+        bm.faces.ensure_lookup_table()
+        bm.faces.index_update()
+        if len(bm.faces) != len(keep_mask):
+            raise RuntimeError(
+                "Eevee shadow proxy face count does not match the capture mesh."
             )
-            policy = str(material.get("qss_surface_policy", surface_policy.POLICY_RENDER)) if material else surface_policy.POLICY_RENDER
-            if model_id not in caster_ids:
-                if model_id != 0:
-                    excluded_inline_faces += 1
+
+        for face in list(bm.faces):
+            if not keep_mask[face.index]:
                 bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
-                continue
-            if not surface_policy.policy_casts_light_shadow(policy):
-                excluded_nodraw_faces += 1
-                bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
-                continue
-            keep_faces += 1
 
         proxy_mesh = bpy.data.meshes.new(source_mesh.name + "_QSS_EEVEE_SHADOWS")
         bm.to_mesh(proxy_mesh)
@@ -1544,12 +1547,16 @@ def _build_eevee_shadow_proxy(bsp_obj, capture_obj, capture_scene, created_meshe
     return {
         "object": proxy,
         "world_model_faces_source": sum(1 for value in model_ids if value == 0),
-        "shadow_proxy_faces": keep_faces,
-        "inline_faces_excluded_by_policy": excluded_inline_faces,
-        "nodraw_faces_excluded": excluded_nodraw_faces,
+        "shadow_proxy_faces": face_counts["kept"],
+        "inline_faces_excluded_by_policy": face_counts["inline_model_faces_excluded"],
+        "receiver_faces_excluded": face_counts["receiver_faces_excluded"],
+        "surface_policy_faces_excluded": face_counts["surface_policy_faces_excluded"],
         "inline_model_policies": policy_by_model,
         "unmapped_inline_model_ids": sorted(unmapped_ids),
-        "shadow_proxy_model_ids": sorted(caster_ids),
+        "shadow_proxy_model_ids": sorted(
+            model_id for model_id in set(model_ids)
+            if model_id == 0 or policy_by_model.get(model_id) == "all"
+        ),
     }
 
 
@@ -1628,6 +1635,7 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             cloned_objects[bsp_obj],
             capture_scene,
             created_meshes,
+            excluded_receiver_face_indices=target_polygon_indices,
         )
 
         return {
@@ -2208,7 +2216,8 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Capture scene object count: {len(scene.objects)}; view-layer object count: {len(scene.view_layers[0].objects)}",
                 f"  Eevee shadow proxy faces: {state.get('shadow_policy', {}).get('shadow_proxy_faces', 0)}",
                 f"  Inline-model faces excluded by ericw policy: {state.get('shadow_policy', {}).get('inline_faces_excluded_by_policy', 0)}",
-                f"  NODRAW faces excluded from shadows: {state.get('shadow_policy', {}).get('nodraw_faces_excluded', 0)}",
+                f"  Receiver chart faces excluded from their own shadow proxy: {state.get('shadow_policy', {}).get('receiver_faces_excluded', 0)}",
+                f"  Surface-policy faces excluded from shadows: {state.get('shadow_policy', {}).get('surface_policy_faces_excluded', 0)}",
                 f"  Shadow-casting BSP model IDs: {state.get('shadow_policy', {}).get('shadow_proxy_model_ids', [])}",
                 f"  Unmapped inline BSP model IDs (excluded): {state.get('shadow_policy', {}).get('unmapped_inline_model_ids', [])}",
                 f"  Capture scene mesh count: {sum(1 for item in scene.objects if item.type == 'MESH')}; map light count: {source_map_light_count}",
