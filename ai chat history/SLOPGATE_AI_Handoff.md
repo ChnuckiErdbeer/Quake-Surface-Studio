@@ -871,3 +871,36 @@ User ran build commit 3772ca2 and reported Blender 5.3 TypeError in _render_orig
 Fix committed as 4d492ea9d705efb16d0d7028c448e2f4cdfbf131. Caller now unpacks the pair into realtime_material and material_info, appends only the Blender Material, retains per-slot metadata and includes it in the probe report. No production/source materials, atlas, or preview state are modified. This is a diagnostic-only fix.
 
 Verification: add-on 0.21.28. Push CI run 46559340824 completed success. Python compile, standalone tests, add-on version read, Blender package assembly and artifact upload all passed. Artifact ID 15445700240, size 360829 bytes, digest sha256:45cf34f85a59f4d5f511feb6d51c1ad7c72c79b510f2859604dd00d7b77e932e. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46559340824/artifacts/15445700240. Package layout root is quake_surface_studio/__init__.py. No Blender runtime render has been run by assistant; user should rerun manual E1M1 probe in Blender 5.3.
+
+
+## Communication style for future SLOPGATE work
+
+Keep the current "Quake-engineering brain, LAN-party delivery" voice: technically rigorous and exact about what is proven, but friendly, lively and accessible, like a great PC gaming magazine feature or a veteran engine programmer explaining the guts of the renderer to a teammate. Use occasional Quake-flavoured metaphors and light humour, but never let the character obscure the engineering. Explain jargon when it first matters. Be candid about failed probes and uncertainty; distinguish source/CI success from Blender runtime validation. The user explicitly asked to keep this character and add it to the handoff.
+
+## 2026-12-01 — E1M1 source-preview probe and material-slot instrumentation fix
+
+### User's latest Blender 5.3 report
+
+User ran the corrected material diagnostic on E1M1 in `source` preview mode. Key findings:
+- Chart 1: 21 faces, 59×39=2301 chart positions; 892 projected centres fall inside receiver polygons; 1409 are empty rectangle positions.
+- Original receiver material slots are 7, 21 and 48. Base texture images are packed and have the expected `qss_role=base_texture`; lightmap images have `qss_role=lightmap`. Their base texture Color outputs feed `Mix (Legacy).Color1`, while lightmap Color feeds `Mix (Legacy).Color2`. This confirms the baked-preview graph routes the multiplied texture/lightmap result downstream, not Principled Base Color.
+- Known-grey control: 798 AOV-tagged sample centres (798/892 projected geometry-valid estimate).
+- Temporary live/diffuse copies under a known Sun: 798 tagged; Combined mean 0.00902345, max 0.078125. This is nonzero and demonstrates that the copied Quake texture inputs can produce a lit response when explicitly switched into diffuse state.
+- Per-slot unlit albedo captures: slot 7 tagged 306, RGB mean 0.0247375; slot 21 tagged 0, mean 0; slot 48 tagged 430, mean 0.0109566. The zero slot-21 sample count is not evidence that the texture image itself is black: it may reflect sample-centre alignment/coverage for those polygons. Keep it separate from the sampled packed-image statistics.
+- The ordinary instrumented capture still returns all-black Combined/AOV and zero tagged centres. Reported target material index was `[1]`, despite source chart faces using slots 7/21/48. This strongly suggests a slot-index remapping bug in the disposable capture mesh.
+
+### Root cause and correction
+
+In `_instrument_mesh_object()`, the code cleared `mesh.materials` and only then read each polygon's `material_index`. Removing IDMaterial slots can clamp/reset those indices; the code could therefore mistake every original face as source slot 0, then assign target variant 1. This is consistent with the reported target index `[1]` and the ordinary capture's black output. This is a strong code-level diagnosis, but the corrected Blender runtime probe must confirm it.
+
+Commit `2e184560fc27a6eacc3559f8fb699746c3270d8e` fixes the ordering: snapshot every polygon's original slot indices before clearing slots, build temporary AOV variants, then remap using the saved indices. It adds a JSON audit on the disposable capture object and reports target source-slot → AOV-slot mapping and face counts. The fix touches only cloned capture geometry; it does not modify the source BSP mesh, source materials, preview state, or production atlas.
+
+### Build verification
+
+- Add-on version: 0.21.28.
+- Push CI run 46561404375: success. Python compile, standalone tests, version read, Blender package assembly and artifact upload all passed.
+- PR CI run 46561411819 was still in progress when this note was written; push CI is the completed required verification.
+- Artifact ID 15445782429, size 361470 bytes, digest `sha256:bbb09cb7fa7c73455fbea5db5e754c99b67afbc886d2631da1864f53ab503cf9`.
+- Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46561404375/artifacts/15445782429
+- Package layout root is `quake_surface_studio/__init__.py`.
+- No Blender runtime validation by assistant. Next action: install this build and rerun the manual E1M1 probe. The decisive new lines are the target source-slot → temporary AOV-slot mapping and target face counts by original source slot.
