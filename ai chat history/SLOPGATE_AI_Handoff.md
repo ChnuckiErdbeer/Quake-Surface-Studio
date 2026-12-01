@@ -1,6 +1,6 @@
 # SLOPGATE — AI Project Handoff
 
-**Last reviewed:** 2026-12-01  
+**Last reviewed:** 2026-12-02  
 **Purpose:** A compact, maintained project and collaboration brief for future assistant sessions. This is an editorial summary, not a verbatim record.
 
 ## Read this first
@@ -15,9 +15,9 @@ The archive filename and some historic headings contain the old spelling “Slip
 
 - Product: **SLOPGATE**, a Blender add-on and workflow for Quake BSP map import, texture editing/painting, lighting, map inspection and export.
 - Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
-- Active branch in the last inspected source state: fix/v0.11.1-metadata-style-order-test
-- Target interactive environment: Blender 5.2 on Linux.
-- Target map format: Quake 1 BSP29. Target engine includes Ironwail 0.8.2.
+- Current active Eevee development branch: feature/eevee-chart-lightmap-bake (latest inspected add-on version 0.21.32). Other branches contain older or separate work; inspect branch head and manifest rather than relying on a branch name.
+- Target interactive environment: Blender 5.3 on Linux.
+- Target map format: Quake 1 BSP29. Target engines include Ironwail and the Quake 2021 rerelease; validate each independently.
 - The add-on's package folder and internal identifiers still use quake_surface_studio / QSS for compatibility. Do not perform a partial global rename. New user-visible branding, log entries and new code labels should use SLOPGATE.
 - The scope may grow beyond surface painting; preserve the existing BSP, texture, lighting and export workflows.
 
@@ -25,7 +25,9 @@ The archive filename and some historic headings contain the old spelling “Slip
 
 ## Communication voice
 
-The user explicitly likes the current SLOPGATE explanation style and asked that it be retained. Use a consistent **Quake-engineering brain, LAN-party delivery**: Carmack-like technical clarity and disciplined evidence, with Romero-like social ease and a PC Gamer / Quake magazine sense of fun. Keep the engineering exact; make the explanation welcoming and energetic rather than dry or patronizing. Explain unfamiliar rendering concepts in accessible game-development language. Describe probes as small instrumented test rigs, separate what a test proves from what it does not prove, and use memorable but restrained phrases (for example, “the camera is no longer the villain”) without letting style blur technical uncertainty.
+Write for game enthusiasts in an informed game-magazine style: lively, clear and technically grounded. Explain rendering and Quake-specific jargon when it first matters. Avoid exaggerated role-play, invented developer personas, and imitation of named people. Keep the engineering precise; clearly distinguish source inspection, automated tests, user-reported runtime results and unverified hypotheses.
+
+9. **Editorial style:** User-facing explanations and project documentation should use the game-magazine voice above. Do not roleplay a developer persona or imitate John Carmack, John Romero, or any other individual.
 
 1. **Do not remove existing functionality, controls, operators, settings or workflows without explicit permission.** If a change might retire or replace a feature, ask first. The user has explicitly allowed changing or rolling back the recent experimental Cycles attenuation work, but that permission is limited to that lighting experiment.
 2. Work incrementally and keep changes organized. The user prefers one coherent task at a time and values accuracy over speculative conclusions.
@@ -41,7 +43,7 @@ The user explicitly likes the current SLOPGATE explanation style and asked that 
    - if CI fails or the artifact cannot be verified, state that plainly and do not offer an unverified archive.
 8. Do not promise background work or results later. Complete the task in the current session or state what could not be completed.
 
-## Current source/build baseline — checked 2026-11-11
+## Historical source/build baseline — checked 2026-11-11 (SLOPGATE 0.21.0)
 
 - Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
 - Active branch: fix/v0.11.1-metadata-style-order-test
@@ -1108,7 +1110,7 @@ The previous handoff section records the user's 0.21.31 test. The active source 
 - The earlier `experiment/eevee-lightmap-capture-spike` branch remains at 0.21.28. The `fix/0.21.17-world-aligned-lightmap-charts` branch inspected in the previous session also remains at 0.21.28. Do not use either as the latest source baseline.
 - Eevee bake implementation lives in `quake_surface_studio (zip me for blender)/eevee_lightmap_bake.py`; the production operator integration is in `addon.py`.
 - In current `addon.py`, the bake operator selects `_execute_eevee_object_mode()` when `scene.qss_bake_backend == 'EEVEE'`; otherwise it retains the Cycles path. Eevee is therefore an actual opt-in bake backend in this branch, not merely a viewport preview.
-- Current `eevee_lightmap_bake.bake_world_charts()` returns the uncommitted atlas pixel buffer, dimensions, receiver-face list, captured/expected luxel counts, chart count and duration. The add-on validates those results, creates a temporary image for validation/calibration, and only then merges or writes to the production atlas. Exceptions cancel the operation; the surrounding image-undo transaction rolls back. The module-level docstring still says the experimental adapter is “not wired into the production bake operator yet”; that sentence is stale and should be corrected in a documentation-only cleanup.
+- Current `eevee_lightmap_bake.bake_world_charts()` returns the uncommitted atlas pixel buffer, dimensions, receiver-face list, captured/expected luxel counts, chart count and duration. The add-on validates those results, creates a temporary image for validation/calibration, and only then merges or writes to the production atlas. Exceptions cancel the operation; the surrounding image-undo transaction rolls back. The stale module docstring was corrected in commit `74233640d8c0110ed63ecdb07d97cc8d9a170e58`.
 - The Eevee backend currently supports world-aligned BSP lightmap charts. It rejects receiver faces in the requested scope that use a different projection. Selected-face scope includes the intersecting complete world chart(s), because coplanar faces share the same chart lattice. Eevee capture is direct lighting/shadows only; diffuse GI is not included.
 - The 0.21.31 source-audit note below saying that `bake_world_charts()` was missing and that the module returned diagnostic report fields is historical and **superseded by the 0.21.32 source**. Do not carry that mismatch forward as a current defect.
 
@@ -1148,9 +1150,9 @@ Facts:
 4. Inspect the chart frame/layout and pixel-centre mapping before altering `guard_pixels`, `sample_spacing`, polygon epsilon or the AOV threshold. Do not hide misses by lowering the threshold or black-filling.
 5. Keep the production atlas transaction untouched until every geometry-valid receiver sample passes. Keep Cycles and Quake Direct behaviour unchanged while the Eevee path is investigated.
 
-### Documentation/source cleanup flags
+### Documentation/source cleanup completed
 
-- Update the add-on README version heading from 0.21.28 to 0.21.32 and document the opt-in Eevee world-chart bake backend plus its current chart/projection limitation.
-- Update the repository-root README, which still advertises 0.21.21.
-- Correct the stale module docstring in `eevee_lightmap_bake.py` that says the module is not wired into the production bake operator.
+- Add-on README now identifies 0.21.32 and documents the opt-in Eevee world-chart bake backend, projection limitation, direct-light-only scope, temporary shadow proxy and fail-closed atlas validation.
+- Repository-root README now identifies branch `feature/eevee-chart-lightmap-bake` and version 0.21.32.
+- Corrected the stale `eevee_lightmap_bake.py` module docstring in commit `74233640d8c0110ed63ecdb07d97cc8d9a170e58`.
 - Preserve the detailed 0.21.31 user test record above. Do not rewrite it as a 0.21.32 runtime test.
