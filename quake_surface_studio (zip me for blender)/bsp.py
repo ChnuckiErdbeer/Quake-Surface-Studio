@@ -708,6 +708,56 @@ def inline_model_shadow_caster_ids(
 
 
 
+def eevee_shadow_proxy_face_mask(
+    face_model_ids: Sequence[int],
+    face_casts_shadow: Sequence[bool],
+    model_entities_by_id: dict[int | str, dict[str, str]],
+    excluded_receiver_face_indices: Sequence[int] = (),
+) -> tuple[list[bool], dict[str, int], dict[int, str], set[int]]:
+    """Build the per-face keep mask for Eevee's static-world shadow proxy.
+
+    The currently captured receiver faces are excluded to prevent the proxy
+    from casting their own coincident shadows onto the visible receiver mesh.
+    Remaining world-model faces and explicitly opted-in inline bmodels cast
+    shadows, subject to Quake surface policy.
+    """
+    if len(face_model_ids) != len(face_casts_shadow):
+        raise ValueError("face model IDs and surface shadow flags must have equal lengths")
+
+    caster_ids, policy_by_model, unmapped_model_ids = inline_model_shadow_caster_ids(
+        face_model_ids, model_entities_by_id
+    )
+    excluded_receivers = {int(index) for index in excluded_receiver_face_indices}
+    keep_mask = []
+    counts = {
+        "kept": 0,
+        "receiver_faces_excluded": 0,
+        "inline_model_faces_excluded": 0,
+        "surface_policy_faces_excluded": 0,
+    }
+
+    for face_index, (model_id, casts_shadow) in enumerate(
+        zip(face_model_ids, face_casts_shadow)
+    ):
+        model_id = int(model_id)
+        if face_index in excluded_receivers:
+            keep_mask.append(False)
+            counts["receiver_faces_excluded"] += 1
+        elif model_id not in caster_ids:
+            keep_mask.append(False)
+            if model_id != 0:
+                counts["inline_model_faces_excluded"] += 1
+        elif not bool(casts_shadow):
+            keep_mask.append(False)
+            counts["surface_policy_faces_excluded"] += 1
+        else:
+            keep_mask.append(True)
+            counts["kept"] += 1
+
+    return keep_mask, counts, policy_by_model, unmapped_model_ids
+
+
+
 def transform_inline_model_position(position, entity: dict[str, str]) -> tuple[float, float, float]:
     """Apply a Quake brush entity's initial origin/angles to one model-local point.
 
