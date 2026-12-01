@@ -16605,3 +16605,26 @@ The receiver-shadow cause is confirmed for chart 1. The next unresolved geometri
 
 The uploaded report did not state its exact source commit or installer identity, so this runtime result is recorded without assigning it to a particular SHA or ZIP.
 
+### Follow-up diagnostic build — SLOPGATE 0.21.29
+
+Source commit: ee131174661de45d4306e5282a4619d07a978a4c. This adds a second AOV render to the target-emission visibility diagnostic and samples it at the same chart luxel centres as the normal capture AOV. The report now shows:
+- target-emission visibility AOV tagged centres;
+- projected geometry-valid centres missed by the emission visibility AOV;
+- normal capture AOV tagged centres;
+- the difference between the two counts;
+- a separate visibility-AOV EXR path.
+
+Interpretation: if emission visibility tags more centres than the normal capture AOV, the ordinary material/AOV path is losing pixels; if both counts are similarly low, camera occlusion is the stronger explanation. The diagnostic remains disposable-scene-only and does not write to the production atlas.
+
+The add-on version is 0.21.29. The first CI attempt at commit 7d4efa5881702a022b6987099be3bf67fa7cb7a6 failed one existing test because the sidebar constant still displayed 0.21.28. Commit ee131174661de45d4306e5282a4619d07a978a4c aligned ADDON_VERSION with bl_info; no rendering test failed.
+
+Exact-head CI for ee131174661de45d4306e5282a4619d07a978a4c:
+- Push run 46569932410: success.
+- PR run 46569938672: success.
+- 339 standalone tests passed; Python module compilation passed.
+- Add-on package assembly passed and CI verified dist/quake_surface_studio/__init__.py.
+- Installer artifact: Quake-Surface-Studio-v0.21.29-Blender-Install, artifact ID 15449591915, 365,087 bytes, SHA-256 2ccc79e1a14d4f51f07142c41777dff6261b2e21c1d6b5769cfbe335f78c30e, expires 2027-03-01.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46569932410/artifacts/15449591915
+
+This verifies source CI and package assembly only. No Blender runtime test has yet been reported for the new visibility-AOV diagnostic in 0.21.29.
+
