@@ -924,3 +924,8 @@ Code commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds:
 - Reported shadowless output and a geometry-valid-but-untagged count; the main capture timing label now correctly describes all diagnostic passes.
 
 Push CI run `46563878476` was in progress when this handoff note was written. Do not distribute an installer or claim CI success until the workflow finishes and the artifact/package layout is verified. Blender runtime validation for commit a2c1e963 has not yet been performed. Next user test: rerun E1M1 and compare shadow-on versus shadow-off **tagged-centre luminance**, not whole-image mean. If shadowless brightness rises sharply, scene geometry occlusion/shadowing is responsible; if not, inspect Sun orientation/energy, normals and Eevee light settings. Keep atlas writes disabled and fail closed on missing samples.
+
+
+### Diagnostic build CI completion — commit a2c1e963
+
+Push workflow `46563878476` completed successfully. Job `unittest` passed Python module compilation, all 335 standalone tests, version read, Blender add-on package assembly, and installer artifact upload. The workflow log explicitly checked `test -f dist/quake_surface_studio/__init__.py`. Artifact: `Quake-Surface-Studio-v0.21.28-Blender-Install`, ID `15446412776`, size 362,276 bytes, SHA-256 `cb69755bb5e835683b74ab4a3126ea2fe54c18faccc99c241cd47e7920ae612d`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46563878476/artifacts/15446412776 . This verifies CI/package assembly only; no Blender 5.3 runtime test has been performed for commit a2c1e963.
