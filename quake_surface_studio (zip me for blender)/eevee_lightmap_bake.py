@@ -360,6 +360,69 @@ def _make_aov_material(source_material, value, created_materials):
     return material
 
 
+def _make_emission_diagnostic_material(created_materials):
+    """Build a self-lit target material to separate visibility from lighting."""
+    material = bpy.data.materials.new(
+        "QSS Eevee Chart Visibility Diagnostic [Temporary]"
+    )
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    nodes.clear()
+    emission = nodes.new("ShaderNodeEmission")
+    emission.inputs["Color"].default_value = (0.0, 1.0, 0.1, 1.0)
+    emission.inputs["Strength"].default_value = 1.0
+    output = nodes.new("ShaderNodeOutputMaterial")
+    material.node_tree.links.new(
+        emission.outputs["Emission"], output.inputs["Surface"]
+    )
+    aov = nodes.new("ShaderNodeOutputAOV")
+    aov.aov_name = AOV_NAME
+    aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    material.node_tree.update_tag()
+    created_materials.append(material)
+    return material
+
+
+def _render_target_emission_diagnostic(
+    scene, capture_obj, chart, frame, compositor, render_layers, output,
+    output_dir, chart_index, created_materials
+):
+    """Render target polygons as emission to test camera/mesh visibility."""
+    mesh = capture_obj.data
+    original_indices = {
+        index: int(mesh.polygons[index].material_index)
+        for index in chart["polygon_indices"]
+    }
+    material = _make_emission_diagnostic_material(created_materials)
+    mesh.materials.append(material)
+    diagnostic_slot = len(mesh.materials) - 1
+    try:
+        for index in chart["polygon_indices"]:
+            mesh.polygons[index].material_index = diagnostic_slot
+        path = os.path.join(
+            output_dir, f"chart_{chart_index:03d}_visibility.exr"
+        )
+        return _render_pass(
+            scene, compositor, output, render_layers.outputs["Image"],
+            path, f"QSS Eevee Chart {chart_index:03d} Visibility Diagnostic",
+        ), path
+    finally:
+        for index, material_index in original_indices.items():
+            mesh.polygons[index].material_index = material_index
+
+
+def _visibility_hidden(obj, view_layer=None):
+    try:
+        return bool(obj.hide_get(view_layer=view_layer))
+    except TypeError:
+        try:
+            return bool(obj.hide_get())
+        except Exception:
+            return False
+    except Exception:
+        return False
+
+
 def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, created_materials):
     """Assign temporary 0/1 AOV material variants on a duplicated mesh only."""
     source_mesh = source_obj.data
@@ -428,6 +491,14 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             duplicate.hide_render = (
                 False if source == bsp_obj else bool(source.hide_render)
             )
+            if source == bsp_obj:
+                duplicate.hide_viewport = False
+                try:
+                    duplicate.hide_set(
+                        False, view_layer=capture_scene.view_layers[0]
+                    )
+                except TypeError:
+                    duplicate.hide_set(False)
             cloned_objects[source] = duplicate
 
         # Do not let a source parent reintroduce objects from the original scene.
@@ -867,6 +938,16 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
             compositor, render_layers, output = _make_compositor(scene, view_layer)
             state["compositor"] = compositor
 
+            # First render the target polygons with unlit emission. This
+            # determines whether the mesh reaches the camera independently
+            # of its imported material network and scene lighting.
+            visibility_image, visibility_path = _render_target_emission_diagnostic(
+                scene, capture_obj, chart, frame, compositor, render_layers,
+                output, output_dir, chart_index, state["materials"]
+            )
+            loaded_images.append(visibility_image)
+            visibility_stats = _image_statistics(visibility_image)
+
             combined_path = os.path.join(
                 output_dir, f"chart_{chart_index:03d}_combined.exr"
             )
@@ -938,11 +1019,17 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Capture raster: {mask.size[0]} x {mask.size[1]}",
                 f"  Camera scale: {frame['orthographic_width']:.6g} x {frame['orthographic_height']:.6g} Blender units",
                 f"  Source BSP render-hidden: {bool(obj.hide_render)}; capture copy hidden: {bool(capture_obj.hide_render)}",
+                f"  Source BSP viewport-hidden: {_visibility_hidden(obj, context.view_layer)}; capture copy viewport-hidden: {_visibility_hidden(capture_obj, scene.view_layers[0])}",
+                f"  Capture scene object count: {len(scene.objects)}; view-layer object count: {len(scene.view_layers[0].objects)}",
+                f"  Capture scene mesh count: {sum(1 for item in scene.objects if item.type == 'MESH')}; light count: {len(state['lights'])}",
+                f"  Capture lights enabled for render: {sum(1 for item in scene.objects if item.type == 'LIGHT' and not item.hide_render)}",
                 f"  Target polygon vertices: {geometry_diagnostics['vertices']}; in front of camera: {geometry_diagnostics['front_vertices']}; inside frame: {geometry_diagnostics['inside_vertices']}",
                 f"  Target geometry pixel bounds: {geometry_diagnostics['pixel_bounds']}",
                 f"  Target geometry camera-Z bounds: {geometry_diagnostics['camera_z_bounds']}",
                 f"  Target face normal dot camera +Z: {geometry_diagnostics['normal_alignment']}",
                 f"  Target polygon material indices: {target_material_indices}",
+                f"  Visibility diagnostic RGB min/mean/max: {visibility_stats['min_rgb']:.6g} / {visibility_stats['mean_rgb']:.6g} / {visibility_stats['max_rgb']:.6g}",
+                f"  Visibility diagnostic EXR: {visibility_path}",
                 f"  Sample centres tagged: {tagged}/{expected}",
                 f"  Missing/occluded/outside samples: {missing}",
                 f"  Out-of-bounds samples: {out_of_bounds}",
