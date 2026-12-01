@@ -2092,27 +2092,35 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         index for index, polygon in enumerate(mesh.polygons)
         if bool(has_data.data[index].value)
     }
+    requested = (
+        set(int(index) for index in target_face_indices)
+        if target_face_indices is not None else None
+    )
+    scope_receivers = (
+        receiver_faces if requested is None else receiver_faces.intersection(requested)
+    )
     unsupported = [
-        index for index in receiver_faces
+        index for index in scope_receivers
         if not bool(world_chart.data[index].value)
     ]
     if unsupported:
         raise RuntimeError(
             f"Eevee's first bake backend currently supports world-aligned BSP charts only; "
-            f"{len(unsupported)} receiver faces use another projection. No atlas pixels were changed."
+            f"{len(unsupported)} receiver faces in this bake scope use another projection. "
+            "No atlas pixels were changed."
         )
 
     charts = collect_world_charts(obj)
-    requested = set(int(index) for index in target_face_indices) if target_face_indices is not None else None
     if requested is not None:
         charts = [chart for chart in charts if requested.intersection(chart["polygon_indices"])]
         if not charts:
             raise RuntimeError("The selected bake scope contains no supported world-aligned lightmap charts.")
     chart_faces = {index for chart in charts for index in chart["polygon_indices"]}
-    missing_faces = receiver_faces - chart_faces
+    required_faces = receiver_faces if requested is None else scope_receivers
+    missing_faces = required_faces - chart_faces
     if missing_faces:
         raise RuntimeError(
-            f"Eevee chart metadata does not cover {len(missing_faces)} receiver faces. "
+            f"Eevee chart metadata does not cover {len(missing_faces)} receiver faces in this bake scope. "
             "No atlas pixels were changed."
         )
 
