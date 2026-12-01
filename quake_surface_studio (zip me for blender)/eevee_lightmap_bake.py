@@ -17,7 +17,9 @@ import time
 import bpy
 from mathutils import Matrix, Vector
 
-from . import bsp, lightmap_export
+from . import bsp, lightmap_export, surface_policy
+
+import bmesh
 
 
 AOV_NAME = "QSS_ChartTarget"
@@ -1459,6 +1461,98 @@ def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, c
     }, sort_keys=True)
 
 
+def _build_eevee_shadow_proxy(bsp_obj, capture_obj, capture_scene, created_meshes):
+    """Create camera-invisible, policy-filtered Eevee shadow geometry.
+
+    The visible BSP copy is removed from shadow casting. This proxy retains
+    world-model faces and explicitly opted-in inline bmodels, while filtering
+    NODRAW surfaces and preserving NODRAW_BLOCKER (blocklight) faces.
+    """
+    source_mesh = capture_obj.data
+    model_attribute = source_mesh.attributes.get("qss_bsp_model_id")
+    if model_attribute is None or len(model_attribute.data) != len(source_mesh.polygons):
+        raise RuntimeError(
+            "Eevee shadow policy requires the imported qss_bsp_model_id face attribute. "
+            "Re-import this BSP with the current SLOPGATE version."
+        )
+
+    try:
+        model_entities = json.loads(str(bsp_obj.get("qss_inline_model_entities", "{}") or "{}"))
+    except (TypeError, ValueError):
+        model_entities = {}
+    model_ids = [int(item.value) for item in model_attribute.data]
+    caster_ids, policy_by_model, unmapped_ids = bsp.inline_model_shadow_caster_ids(
+        model_ids, model_entities
+    )
+
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(source_mesh)
+        model_layer = bm.faces.layers.int.get("qss_bsp_model_id")
+        if model_layer is None:
+            raise RuntimeError("The BSP model-ID face layer is unavailable in the Eevee shadow proxy.")
+
+        keep_faces = 0
+        excluded_inline_faces = 0
+        excluded_nodraw_faces = 0
+        for face in list(bm.faces):
+            model_id = int(face[model_layer])
+            slot = int(face.material_index)
+            material = (
+                source_mesh.materials[slot]
+                if 0 <= slot < len(source_mesh.materials) else None
+            )
+            policy = str(material.get("qss_surface_policy", surface_policy.POLICY_RENDER)) if material else surface_policy.POLICY_RENDER
+            if model_id not in caster_ids:
+                if model_id != 0:
+                    excluded_inline_faces += 1
+                bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
+                continue
+            if not surface_policy.policy_casts_light_shadow(policy):
+                excluded_nodraw_faces += 1
+                bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
+                continue
+            keep_faces += 1
+
+        proxy_mesh = bpy.data.meshes.new(source_mesh.name + "_QSS_EEVEE_SHADOWS")
+        bm.to_mesh(proxy_mesh)
+        proxy_mesh.update()
+    finally:
+        bm.free()
+
+    proxy = bpy.data.objects.new(
+        capture_obj.name + "_QSS_SHADOW_PROXY", proxy_mesh
+    )
+    capture_scene.collection.objects.link(proxy)
+    proxy.matrix_world = capture_obj.matrix_world.copy()
+    for material in source_mesh.materials:
+        proxy_mesh.materials.append(material)
+
+    # The original mesh remains camera-visible but cannot cast any shadows.
+    # The proxy is invisible to the camera and contributes only approved shadows.
+    capture_obj.visible_shadow = False
+    proxy.visible_camera = False
+    proxy.visible_shadow = True
+    if hasattr(proxy, "visible_diffuse"):
+        proxy.visible_diffuse = False
+    if hasattr(proxy, "visible_glossy"):
+        proxy.visible_glossy = False
+    if hasattr(proxy, "visible_transmission"):
+        proxy.visible_transmission = False
+    created_meshes.append(proxy_mesh)
+
+    return {
+        "object": proxy,
+        "world_model_faces_kept": sum(1 for value in model_ids if value == 0),
+        "shadow_proxy_faces": keep_faces,
+        "inline_faces_excluded_by_policy": excluded_inline_faces,
+        "nodraw_faces_excluded": excluded_nodraw_faces,
+        "inline_model_policies": policy_by_model,
+        "unmapped_inline_model_ids": sorted(unmapped_ids),
+        "shadow_proxy_model_ids": sorted(caster_ids),
+    }
+
+
 def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_polygon_indices):
     capture_scene = bpy.data.scenes.new("QSS Eevee Chart Capture [Temporary]")
     cloned_objects = {}
@@ -1529,6 +1623,13 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             background.inputs["Strength"].default_value = 0.0
         capture_scene.world = world
 
+        shadow_policy_report = _build_eevee_shadow_proxy(
+            bsp_obj,
+            cloned_objects[bsp_obj],
+            capture_scene,
+            created_meshes,
+        )
+
         return {
             "scene": capture_scene,
             "cloned_objects": cloned_objects,
@@ -1539,6 +1640,7 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             "curves": created_curves,
             "worlds": created_worlds,
             "compositor": compositor_tree,
+            "shadow_policy": shadow_policy_report,
         }
     except Exception:
         cleanup_capture_scene({
