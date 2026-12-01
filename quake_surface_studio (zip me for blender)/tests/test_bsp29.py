@@ -323,6 +323,30 @@ class InlineBrushModelTests(unittest.TestCase):
 
 
 
+    def test_inline_model_shadow_caster_ids_follow_ericw_policy(self):
+        face_model_ids = [0, 0, 1, 1, 2, 2, 3, 4]
+        entities = {
+            "1": {"classname": "func_door", "model": "*1"},
+            "2": {"classname": "mod_secret_door", "model": "*2", "_shadow": "1"},
+            "3": {"classname": "func_detail", "model": "*3", "_shadow": "-1"},
+        }
+        caster_ids, policies, unmapped = bsp.inline_model_shadow_caster_ids(
+            face_model_ids, entities
+        )
+        self.assertEqual(caster_ids, {0, 2})
+        self.assertEqual(policies, {
+            1: "none", 2: "all", 3: "none", 4: "unmapped"
+        })
+        self.assertEqual(unmapped, {4})
+
+    def test_inline_model_shadow_caster_ids_keep_world_even_without_inline_entities(self):
+        caster_ids, policies, unmapped = bsp.inline_model_shadow_caster_ids(
+            [0, 0, 7], {}
+        )
+        self.assertEqual(caster_ids, {0})
+        self.assertEqual(policies, {7: "unmapped"})
+        self.assertEqual(unmapped, {7})
+
     def test_inline_model_shadow_defaults_off_for_any_custom_classname(self):
         self.assertEqual(
             bsp.inline_model_shadow_policy({
