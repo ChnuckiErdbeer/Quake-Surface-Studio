@@ -1,10 +1,10 @@
-"""Experimental Eevee world-chart capture adapter for SLOPGATE.
+"""Eevee world-chart capture backend for SLOPGATE lightmap baking.
 
-This module is intentionally not wired into the production bake operator yet.
-It duplicates only the active map collection into a disposable render scene,
-adds per-face Shader AOV writers to temporary material copies, and captures
-one or more world-aligned charts to linear OpenEXR files. The production atlas
-is never modified.
+The bake operator calls this module to render supported receiver charts in
+disposable scenes. The capture returns an uncommitted float atlas buffer;
+validation and the transactional production-atlas update are handled by the
+add-on operator. Manual probe helpers in this module also write diagnostic
+captures to temporary OpenEXR files without modifying the production atlas.
 """
 from __future__ import annotations
 
