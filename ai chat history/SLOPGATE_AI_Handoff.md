@@ -27,8 +27,6 @@ The archive filename and some historic headings contain the old spelling “Slip
 
 Write for game enthusiasts in an informed game-magazine style: lively, clear and technically grounded. Explain rendering and Quake-specific jargon when it first matters. Avoid exaggerated role-play, invented developer personas, and imitation of named people. Keep the engineering precise; clearly distinguish source inspection, automated tests, user-reported runtime results and unverified hypotheses.
 
-9. **Editorial style:** User-facing explanations and project documentation should use the game-magazine voice above. Do not roleplay a developer persona or imitate John Carmack, John Romero, or any other individual.
-
 1. **Do not remove existing functionality, controls, operators, settings or workflows without explicit permission.** If a change might retire or replace a feature, ask first. The user has explicitly allowed changing or rolling back the recent experimental Cycles attenuation work, but that permission is limited to that lighting experiment.
 2. Work incrementally and keep changes organized. The user prefers one coherent task at a time and values accuracy over speculative conclusions.
 3. Do not ask again for information already present in the conversation archive or current project context.
