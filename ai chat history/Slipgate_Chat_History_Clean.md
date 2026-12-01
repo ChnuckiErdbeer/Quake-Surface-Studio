@@ -16686,3 +16686,43 @@ Exact-head CI for `486a04885577247c3e5e886e4e6966bacb0bf908`:
 - Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46578730323/artifacts/15453733147
 
 This fixes the demonstrated preflight scope error. CI does not execute Blender or validate the actual Eevee rendering path. Next runtime check: reinstall 0.21.31 and repeat the same one-chart selected-face bake in Blender 5.3. The prior 0.21.30 failure did not modify the production atlas.
+
+
+## 2026-12-01 — SLOPGATE 0.21.31 first Blender 5.3 production-bake feedback
+
+### User — install and first runtime result
+
+The user installed `Quake-Surface-Studio-v0.21.31-Blender-Install.zip` into Blender 5.3 on Linux. The first reported Eevee bake failure was:
+
+```
+Eevee bake failed; the atlas was not committed: can only assign array (not "tuple") to array slice
+```
+
+The user then supplied the latest result from the test:
+
+```
+Eevee bake failed; the atlas was not committed: Eevee could not capture 17 receiver luxels in chart 1 (first: (0, 0), (6, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6)). The production atlas was not modified.
+```
+
+Treat these as two distinct observed exceptions unless the user confirms they came from the same invocation/traceback. The latest reported result is the 17-missing-luxels validation failure. Both reports state that the production atlas was not committed/modified.
+
+### Assistant — source audit and interpretation
+
+The 17-luxel failure indicates chart 1 capture reached receiver-coverage validation, but 17 expected receiver sample centres were not captured/tagged. Do not assume they are legitimate empty chart-grid positions: the listed coordinates include positions along the chart's left/top boundary, but only the complete chart diagnostic can distinguish positions outside receiver polygons from AOV/raster coverage misses or camera occlusion. Preserve fail-closed behavior; do not black-fill missing samples or commit a partial atlas.
+
+The earlier `array slice` TypeError is separate and likely arises where an `array.array` buffer slice is assigned a Python tuple/list rather than an array of matching typecode. Its exact source line is not yet established; obtain the full traceback before patching.
+
+The user's requested communication style is now clarified: use accessible, technically accurate game-magazine writing for game enthusiasts. Do not use the prior Carmack/Romero persona framing or exaggerated role-play.
+
+### Repository audit caveat — 2026-12-01
+
+The current PR #7 head inspected in this session is `e840cad9ebcb2fa4625e43652f4a4ca993f3f811`. The current branch's `addon.py` calls `eevee_lightmap_bake.bake_world_charts()` and expects a production result containing `pixels`, `width`, `height`, `receiver_faces`, `captured_luxels`, and related fields. However, the current branch file `quake_surface_studio (zip me for blender)/eevee_lightmap_bake.py` has the earlier experimental-probe module header and its `bake_world_charts()` returns diagnostic-report fields (`report`, `output_dir`, `images`, counts and duration), not the production atlas contract. This is an apparent source inconsistency and must be reconciled before making another installer or source edit. Do not infer the installed ZIP contents from the current branch alone; verify the exact artifact/source commit and inspect the production call contract.
+
+The branch file's chart sampling loop currently classifies an AOV value below 0.5 as missing. It also calculates projected geometry-valid sample centres and reports target-emission visibility-AOV coverage versus normal AOV coverage. Those diagnostics can help separate empty chart positions, camera visibility and AOV tagging, but the currently inspected file is not the production-return implementation expected by the operator.
+
+### Next required evidence
+
+1. Ask the user for the full Blender traceback for the tuple/array-slice exception if it recurs.
+2. For the 17-luxel failure, obtain the complete Eevee chart report, especially chart dimensions, geometry-valid centre count, target-emission visibility-AOV tagged count, normal AOV tagged count, missing/occluded/outside sample count, pixel bounds and the listed first missing coordinates.
+3. Reconcile PR #7's current source head with the exact 0.21.31 installer contents before editing or building. Inspect branch history/diffs and restore a coherent production implementation if the current source mismatch is real.
+4. Keep Cycles default and all existing atlas transaction safeguards. No Blender runtime validation is established beyond the user's report; CI must be reported separately.
