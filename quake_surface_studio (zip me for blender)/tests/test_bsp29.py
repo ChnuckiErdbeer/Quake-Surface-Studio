@@ -347,6 +347,34 @@ class InlineBrushModelTests(unittest.TestCase):
         self.assertEqual(policies, {7: "unmapped"})
         self.assertEqual(unmapped, {7})
 
+    def test_eevee_shadow_proxy_excludes_current_receiver_faces(self):
+        keep, counts, policies, unmapped = bsp.eevee_shadow_proxy_face_mask(
+            face_model_ids=[0, 0, 0, 1, 1, 2],
+            face_casts_shadow=[True, True, True, True, False, True],
+            model_entities_by_id={
+                "1": {"classname": "func_door", "model": "*1"},
+                "2": {"classname": "custom_solid", "model": "*2", "_shadow": "1"},
+            },
+            excluded_receiver_face_indices={0, 1},
+        )
+        self.assertEqual(keep, [False, False, True, False, False, True])
+        self.assertEqual(counts, {
+            "kept": 2,
+            "receiver_faces_excluded": 2,
+            "inline_model_faces_excluded": 1,
+            "surface_policy_faces_excluded": 1,
+        })
+        self.assertEqual(policies, {1: "none", 2: "all"})
+        self.assertEqual(unmapped, set())
+
+    def test_eevee_shadow_proxy_rejects_mismatched_face_metadata(self):
+        with self.assertRaises(ValueError):
+            bsp.eevee_shadow_proxy_face_mask(
+                face_model_ids=[0, 1],
+                face_casts_shadow=[True],
+                model_entities_by_id={},
+            )
+
     def test_inline_model_shadow_defaults_off_for_any_custom_classname(self):
         self.assertEqual(
             bsp.inline_model_shadow_policy({
