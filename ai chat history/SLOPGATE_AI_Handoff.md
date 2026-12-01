@@ -863,3 +863,11 @@ Corrective diagnostic code committed as 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd
 - Blender installer artifact ID 15443998124, size 360,720 bytes, digest sha256:606e372ba250e6b50a8ff450583d1cfab30d905083d3ca00b8b29641cecb6093.
 - Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46557692986/artifacts/15443998124
 - Package assembly verified dist/quake_surface_studio/__init__.py. No Blender runtime render has been run by the assistant. The user must run the manual E1M1 probe in Blender 5.3.
+
+## 2026-12-01 — Fixed tuple/material append failure in realtime diagnostic
+
+User ran build commit 3772ca2 and reported Blender 5.3 TypeError in _render_original_material_under_test_sun(): IDMaterials.append() was passed a tuple rather than a Material. Root cause: _make_realtime_material_aov_copy() intentionally returns (temporary_material, diagnostic_metadata), but caller stored the entire tuple in material_by_slot and appended it to mesh.materials.
+
+Fix committed as 4d492ea9d705efb16d0d7028c448e2f4cdfbf131. Caller now unpacks the pair into realtime_material and material_info, appends only the Blender Material, retains per-slot metadata and includes it in the probe report. No production/source materials, atlas, or preview state are modified. This is a diagnostic-only fix.
+
+Verification: add-on 0.21.28. Push CI run 46559340824 completed success. Python compile, standalone tests, add-on version read, Blender package assembly and artifact upload all passed. Artifact ID 15445700240, size 360829 bytes, digest sha256:45cf34f85a59f4d5f511feb6d51c1ad7c72c79b510f2859604dd00d7b77e932e. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46559340824/artifacts/15445700240. Package layout root is quake_surface_studio/__init__.py. No Blender runtime render has been run by assistant; user should rerun manual E1M1 probe in Blender 5.3.
