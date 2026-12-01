@@ -2165,11 +2165,17 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
 
             # The proxy retains the original opaque source materials for shadows.
             proxy_mesh = proxy.data
+            # Snapshot before clearing: Blender may clamp polygon material
+            # indices as IDMaterials are removed (the same slot-remap trap
+            # guarded in _instrument_mesh_object).
+            proxy_source_slots = [
+                int(polygon.material_index) // 2
+                for polygon in proxy_mesh.polygons
+            ]
             proxy_mesh.materials.clear()
             for material in mesh.materials:
                 proxy_mesh.materials.append(material)
-            for polygon in proxy_mesh.polygons:
-                source_slot = int(polygon.material_index) // 2
+            for polygon, source_slot in zip(proxy_mesh.polygons, proxy_source_slots):
                 polygon.material_index = min(
                     source_slot, max(0, len(mesh.materials) - 1)
                 )
