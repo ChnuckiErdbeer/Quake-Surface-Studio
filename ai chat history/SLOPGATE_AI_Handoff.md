@@ -1,6 +1,6 @@
 # SLOPGATE — AI Project Handoff
 
-**Last reviewed:** 2026-11-13  
+**Last reviewed:** 2026-12-01  
 **Purpose:** A compact, maintained project and collaboration brief for future assistant sessions. This is an editorial summary, not a verbatim record.
 
 ## Read this first
@@ -22,6 +22,10 @@ The archive filename and some historic headings contain the old spelling “Slip
 - The scope may grow beyond surface painting; preserve the existing BSP, texture, lighting and export workflows.
 
 ## How to work with the user
+
+## Communication voice
+
+The user explicitly likes the current SLOPGATE explanation style and asked that it be retained. Use a consistent **Quake-engineering brain, LAN-party delivery**: Carmack-like technical clarity and disciplined evidence, with Romero-like social ease and a PC Gamer / Quake magazine sense of fun. Keep the engineering exact; make the explanation welcoming and energetic rather than dry or patronizing. Explain unfamiliar rendering concepts in accessible game-development language. Describe probes as small instrumented test rigs, separate what a test proves from what it does not prove, and use memorable but restrained phrases (for example, “the camera is no longer the villain”) without letting style blur technical uncertainty.
 
 1. **Do not remove existing functionality, controls, operators, settings or workflows without explicit permission.** If a change might retire or replace a feature, ask first. The user has explicitly allowed changing or rolling back the recent experimental Cycles attenuation work, but that permission is limited to that lighting experiment.
 2. Work incrementally and keep changes organized. The user prefers one coherent task at a time and values accuracy over speculative conclusions.
@@ -757,3 +761,336 @@ Request the original source BSP and the exported BSPX-edited BSP, plus a
 screenshot with the offending edge identified, before implementing a
 map-specific or global boundary-blending algorithm. No classic-edge fix is
 implemented yet.
+
+
+## 2026-12-01 — actual-map visibility diagnostic result (E1M1)
+
+### User runtime result — Blender 5.3.0
+
+The latest `manual_eevee_chart_capture_probe.py` run on `e1m1.bsp_QSS` reported:
+
+- 254 map objects cloned; 2,703 world charts available; largest chart captured (21 faces, 2,301 luxels; capture raster 63×43).
+- Source and capture BSP objects were neither render-hidden nor viewport-hidden.
+- Capture scene/view layer each contained 255 objects, including one mesh and 252 render-enabled lights.
+- All 103 target polygon vertices were in front of the camera and inside the frame; projected bounds were approximately (2,2)–(60,40), and face normal alignment was 0.999999997.
+- Visibility/emission diagnostic RGB min/mean/max: 0 / 0.109237 / 1. This proves the target geometry is visible to the capture camera and can produce an Eevee surface render when its material is replaced with an unlit emission shader.
+- Normal Combined RGB and AOV RGB min/mean/max were both 0 / 0 / 0; receiver-tagged sample centres remained 0/2301.
+- Production atlas was not modified; outputs were disposable 32-bit OpenEXR files.
+
+### Interpretation
+
+The visibility diagnostic materially narrows the failure. Camera placement, target geometry visibility and basic rendering are demonstrated. The ordinary material/AOV capture path remains broken. Do not describe this as proof that lights are absent or that source materials alone are at fault: the all-black Combined pass could result from the source material surface graph, imported transparency/surface policy, Eevee light setup/energy, or some combination. The all-black AOV pass separately means the copied source-material AOV instrumentation is not producing the expected target mask on this real BSP mesh, despite the synthetic Stage 1 AOV test passing.
+
+### Source inspection at branch head
+
+- `eevee_lightmap_bake._render_target_emission_diagnostic()` temporarily assigns a self-lit emission material to target polygons; that diagnostic rendered non-black pixels.
+- `_make_aov_material()` copies each source material and adds a `ShaderNodeOutputAOV`, but intentionally leaves its original Surface shader graph unchanged. The capture probe therefore has not yet isolated whether the failure lies in the imported Surface shader graph, lighting, or AOV evaluation for these material variants.
+- The user report lists target polygon material index `[1]`, but does not include that slot's material name, `qss_surface_policy`, node output link, alpha/render method, or texture state. Those are needed before selecting a fix.
+- No production atlas write, bake-operator integration, Cycles change, or CPU solver removal has occurred.
+
+### Next diagnostic — no production change yet
+
+Add a controlled diagnostic render on the same duplicated capture scene and same target polygons using a known opaque diffuse Principled material, with a known test light whose type, energy and render visibility are explicitly reported. Keep the existing emission diagnostic as the camera/geometry control. Instrument the known material with the same Color AOV and capture Combined + AOV. Also report the original target material slot name, Quake texture name, `qss_surface_policy`, render method/blend mode, active material output shader type/link, and target light energy/type ranges.
+
+Interpretation:
+- If known diffuse Combined is lit and its AOV is valid, chart geometry and Eevee AOV work; the fault is in imported source materials / copied material variants or imported light configuration.
+- If known diffuse Combined is lit but its AOV is black, isolate AOV setup/pass routing for the actual capture view layer.
+- If known diffuse Combined is black while the emission control remains visible, investigate the test light's direct illumination, Eevee shadow/light settings, normals and render collection before changing material handling.
+
+Do not start atlas integration until both the real-map Combined and AOV captures produce valid, nonzero data and sample coverage is understood. Preserve all missing-sample fail-closed behavior.
+
+
+## 2026-12-01 — controlled known-material Eevee diagnostic added
+
+Commit: `80765d6261fc83061ef1a7e4ecf63885a0b4ca35` on `feature/eevee-chart-lightmap-bake`.
+
+The actual-map probe now adds a controlled diagnostic after the existing emission visibility render and before the original Combined/AOV captures. In the disposable capture scene only, it hides the cloned map lights, assigns target chart polygons a known opaque Principled material (base colour 0.65 grey, roughness 1, metallic 0) with a white `QSS_TargetFace` Shader AOV, creates one known Sun light (energy 5.0, angle 0.5 degrees) aimed along the chart camera frame, and renders separate Combined and AOV OpenEXR files. It samples the control AOV at every expected chart luxel centre.
+
+The report now includes source target material slot name, `qss_texture_name`, `qss_surface_policy`, render/blend mode, node count and active Material Output Surface link; number of map lights; controlled Sun parameters; known diffuse Combined/AOV image statistics; and tagged sample count. Temporary material assignment is restored in a `finally` block; cloned map light visibility is restored; the test light is disabled before ordinary capture continues. The production atlas and original map materials/lights are not modified.
+
+This is diagnostic instrumentation only. It does not fix or integrate Eevee baking. No Blender runtime result or CI result is claimed until the corresponding workflow completes and the user runs the probe in Blender 5.3. Next action: inspect CI and ask the user to run the updated probe; interpret known diffuse Combined and AOV independently from the imported-material Combined/AOV outputs.
+
+
+## 2026-12-01 — controlled imported-material / light diagnostic added
+
+Code commit: `c8842eecc02f71616cf19a3fe1a4361269b571ec` on `feature/eevee-chart-lightmap-bake`.
+
+The user’s prior E1M1 Blender 5.3 run showed the known opaque Principled control under a known Sun produced nonzero Combined output (RGB min/mean/max 0 / 0.308309 / 1.03516) and nonzero AOV output (0 / 0.297924 / 1), with 798 target luxel centres tagged out of the 2,301-cell rectangular chart grid. The imported material / original map-light capture remained black. The original target chart uses material slots 7, 21 and 48; all are Principled outputs, policy RENDER, render DITHERED. This proves the Eevee Combined and Shader AOV paths work with a controlled material on actual map geometry, but does not yet prove imported source material compatibility or identify whether map lights contribute usable illumination.
+
+Important sampling nuance: the 2,301 chart grid positions are the rectangular chart extent, not necessarily 2,301 receiver-surface positions. New diagnostics project target polygon boundaries into capture pixels and count grid centres lying inside at least one target polygon. Therefore report total rectangular cells separately from receiver-valid centres; empty chart rectangle cells must not be classified as occluded or missing receiver samples. The known diffuse AOV tagged count (798) must be compared to this geometry-valid count on the next run.
+
+New probe controls in commit c8842ee:
+- reports imported map light type/count/enabled and energy min/mean/max/zero-energy statistics;
+- computes receiver-valid luxel centres by projected point-in-polygon testing;
+- copies each actual source material used by the target chart, preserving its surface graph, adds a white target Shader AOV, and renders it under a known Sun while all cloned map lights are disabled;
+- reports the imported-material-under-known-Sun Combined and AOV EXR statistics and tagged sample centres.
+- restores polygon material assignments and map-light visibility in `finally`; all operations remain in the temporary scene.
+
+CI run `46551812753` completed successfully: compile, standalone tests, version read, package assembly and installer upload all passed. Artifact ID `15442045260`, artifact digest `sha256:9630361e7a5ebf56e00d384d5d6e121cde2b2004d1cb74adbb0b53eb29a3d033`, installer download page: `https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46551812753/artifacts/15442045260`. Artifact is labeled 0.21.28 but is experimental branch content.
+
+Next required user runtime test: install this artifact, rerun `manual_eevee_chart_capture_probe.py` on E1M1 in Blender 5.3, and return the report. Compare geometry-valid centres with known diffuse AOV tagged centres, then compare imported-material-under-known-Sun Combined/AOV against the known diffuse control. Only then decide whether imported material adaptation or light conversion is the necessary capture fix. No atlas integration, production bake path, Cycles changes, external ericw-tools changes, or internal CPU solver removal have been made.
+
+
+## 2026-12-01 — Latest E1M1 Eevee material probe result
+
+User ran the `c8842eecc02f71616cf19a3fe1a4361269b571ec` diagnostic on E1M1 in Blender 5.3.0. The largest chart contains 2,301 rectangular grid positions; projected polygon coverage estimates 892 receiver-valid centres, with 1,409 positions being empty chart space. Known opaque diffuse control: Combined mean RGB 0.308309; AOV tags 798 centres (798/892 = 89.5% of the projected coverage estimate). Copied imported materials (slots 7, 21, 48; RENDER / DITHERED; Principled output) under a known Sun and with map lights disabled: AOV also tags 798 centres, but Combined mean RGB is only 0.000492704 (about 626× lower than the control). This strongly points to imported material shading/albedo as the cause of the near-black known-Sun result, not camera framing or AOV tagging. The remaining 94 projected-polygon centres not tagged need a separate raster/sample alignment/edge/occlusion investigation; do not treat empty chart cells as missing samples. The ordinary restored-light capture still reports all-black Combined and AOV, so that remains a separate unresolved issue.
+
+Next: inspect the three source material node trees and their image datablocks/colour spaces/UV links/base-colour values/alpha paths. Render an unlit diagnostic driven by each material's evaluated albedo (not a replacement flat grey), per material. Separately investigate why the ordinary restored-light capture loses its AOV. Preserve fail-closed sampling; no atlas writes, Cycles or ericw changes. Full probe interpretation and report are in `ai chat history/EEVEE_LIGHTMAP_CAPTURE_SPIKE.md` and `ai chat history/Slipgate_Chat_History_Clean.md`.
+
+
+## 2026-12-01 — Per-material albedo diagnostic build
+
+Implemented in commit `78c04a61b5223c489f7c7c87d6b72dd9cd96eefa` on `feature/eevee-chart-lightmap-bake`. The probe now inspects each chart material's active Surface/Principled node, Base Color source/default, Metallic, Roughness, Alpha, IOR/Coat where available, image datablocks, dimensions, image colour space, source/packing/file status, interpolation, UV/vector input, and a small representative image-pixel sample. It additionally copies each source material into the disposable scene, routes the evaluated Principled Base Color into an unlit Emission shader, ignores Alpha for this albedo-only measurement, tags that material's pixels with the chart AOV, and renders each source slot separately. All target polygon material assignments and imported light visibility are restored; original materials, original map and production atlas remain untouched.
+
+CI push run `46555548441` passed Python compilation, the complete standalone unit suite, add-on version read, package assembly and artifact upload. Version `0.21.28`; artifact ID `15442543364`, size 360,025 bytes, digest `sha256:40bec069dfd4c7d9fe49921437aac4792b431d13953f6e11b1a055cd8dd16118`; download: `https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46555548441/artifacts/15442543364`. CI assembly explicitly verifies `dist/quake_surface_studio/__init__.py`. Push workflow is successful; PR-triggered workflow `46555556585` was still running when recorded. No Blender runtime render has been run by the assistant. The user must install and run the manual probe in Blender 5.3.
+
+Next result should be compared per source slot. If unlit Base Color is near black, investigate loaded Quake textures, source pixel ranges and colour-space interpretation. If albedo is normal but known-Sun Combined remains dark, investigate Principled/material lighting properties separately. The ordinary restored-light capture's all-black AOV remains a separate unresolved path.
+
+## 2026-12-01 — Corrected interpretation of per-material probe
+
+User ran the previous albedo diagnostic on E1M1 in Blender 5.3.0. It reported source material slots 7/21/48 with Principled Base Color unlinked and black defaults, while their packed Quake texture images contained non-black pixel samples (means 0.170792, 0.238337, 0.0992953 respectively). This is **not evidence of broken albedo**: inspection of the live material factory showed this is the intended Original/Baked lightmap-preview graph. _install_lightmap_nodes() intentionally routes base texture through qss_role=lightmap_multiply with the lightmap image into Principled Emission, and sets Principled Base Color to black to prevent scene lights from relighting a baked Quake lightmap. The diagnostic incorrectly used Base Color as the albedo source. Previous conclusion that imported material albedo itself was black is withdrawn.
+
+The report also shows 892/2301 chart grid centres geometrically inside target polygons, with 798 AOV-tagged in the known-grey control (798/892, 89.5% of the projected estimate). This is useful but the remaining 94 centres still need pixel/edge/occlusion analysis. The ordinary restored-light capture remains all-black Combined/AOV and is still unresolved; do not infer its cause from the black Principled Base Color.
+
+Corrective diagnostic code committed as 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd: identify the Quake base texture Image Texture by qss_role=base_texture (fallback: non-lightmap image / QSS_TEX image) and route that image's Color output directly to unlit Emission for the per-material albedo render. Report image role and Color-output destinations. The controlled known-Sun test now uses temporary copies switched to the actual live/diffuse state: connect the base texture image to Principled Base Color and disconnect baked-lightmap emission. This isolates real-time diffuse material response without modifying source materials. Report current qss_preview_mode. This is diagnostic only; no production material or atlas changes.
+
+### Corrective diagnostic build verification
+
+- Source commit: 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd.
+- Add-on version: 0.21.28.
+- Push CI run 46557692986: success; Python compilation, standalone tests, version read, Blender folder assembly and artifact upload all passed.
+- PR CI run 46557701591: success.
+- Blender installer artifact ID 15443998124, size 360,720 bytes, digest sha256:606e372ba250e6b50a8ff450583d1cfab30d905083d3ca00b8b29641cecb6093.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46557692986/artifacts/15443998124
+- Package assembly verified dist/quake_surface_studio/__init__.py. No Blender runtime render has been run by the assistant. The user must run the manual E1M1 probe in Blender 5.3.
+
+## 2026-12-01 — Fixed tuple/material append failure in realtime diagnostic
+
+User ran build commit 3772ca2 and reported Blender 5.3 TypeError in _render_original_material_under_test_sun(): IDMaterials.append() was passed a tuple rather than a Material. Root cause: _make_realtime_material_aov_copy() intentionally returns (temporary_material, diagnostic_metadata), but caller stored the entire tuple in material_by_slot and appended it to mesh.materials.
+
+Fix committed as 4d492ea9d705efb16d0d7028c448e2f4cdfbf131. Caller now unpacks the pair into realtime_material and material_info, appends only the Blender Material, retains per-slot metadata and includes it in the probe report. No production/source materials, atlas, or preview state are modified. This is a diagnostic-only fix.
+
+Verification: add-on 0.21.28. Push CI run 46559340824 completed success. Python compile, standalone tests, add-on version read, Blender package assembly and artifact upload all passed. Artifact ID 15445700240, size 360829 bytes, digest sha256:45cf34f85a59f4d5f511feb6d51c1ad7c72c79b510f2859604dd00d7b77e932e. Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46559340824/artifacts/15445700240. Package layout root is quake_surface_studio/__init__.py. No Blender runtime render has been run by assistant; user should rerun manual E1M1 probe in Blender 5.3.
+
+
+## Communication style for future SLOPGATE work
+
+Keep the current "Quake-engineering brain, LAN-party delivery" voice: technically rigorous and exact about what is proven, but friendly, lively and accessible, like a great PC gaming magazine feature or a veteran engine programmer explaining the guts of the renderer to a teammate. Use occasional Quake-flavoured metaphors and light humour, but never let the character obscure the engineering. Explain jargon when it first matters. Be candid about failed probes and uncertainty; distinguish source/CI success from Blender runtime validation. The user explicitly asked to keep this character and add it to the handoff.
+
+## 2026-12-01 — E1M1 source-preview probe and material-slot instrumentation fix
+
+### User's latest Blender 5.3 report
+
+User ran the corrected material diagnostic on E1M1 in `source` preview mode. Key findings:
+- Chart 1: 21 faces, 59×39=2301 chart positions; 892 projected centres fall inside receiver polygons; 1409 are empty rectangle positions.
+- Original receiver material slots are 7, 21 and 48. Base texture images are packed and have the expected `qss_role=base_texture`; lightmap images have `qss_role=lightmap`. Their base texture Color outputs feed `Mix (Legacy).Color1`, while lightmap Color feeds `Mix (Legacy).Color2`. This confirms the baked-preview graph routes the multiplied texture/lightmap result downstream, not Principled Base Color.
+- Known-grey control: 798 AOV-tagged sample centres (798/892 projected geometry-valid estimate).
+- Temporary live/diffuse copies under a known Sun: 798 tagged; Combined mean 0.00902345, max 0.078125. This is nonzero and demonstrates that the copied Quake texture inputs can produce a lit response when explicitly switched into diffuse state.
+- Per-slot unlit albedo captures: slot 7 tagged 306, RGB mean 0.0247375; slot 21 tagged 0, mean 0; slot 48 tagged 430, mean 0.0109566. The zero slot-21 sample count is not evidence that the texture image itself is black: it may reflect sample-centre alignment/coverage for those polygons. Keep it separate from the sampled packed-image statistics.
+- The ordinary instrumented capture still returns all-black Combined/AOV and zero tagged centres. Reported target material index was `[1]`, despite source chart faces using slots 7/21/48. This strongly suggests a slot-index remapping bug in the disposable capture mesh.
+
+### Root cause and correction
+
+In `_instrument_mesh_object()`, the code cleared `mesh.materials` and only then read each polygon's `material_index`. Removing IDMaterial slots can clamp/reset those indices; the code could therefore mistake every original face as source slot 0, then assign target variant 1. This is consistent with the reported target index `[1]` and the ordinary capture's black output. This is a strong code-level diagnosis, but the corrected Blender runtime probe must confirm it.
+
+Commit `2e184560fc27a6eacc3559f8fb699746c3270d8e` fixes the ordering: snapshot every polygon's original slot indices before clearing slots, build temporary AOV variants, then remap using the saved indices. It adds a JSON audit on the disposable capture object and reports target source-slot → AOV-slot mapping and face counts. The fix touches only cloned capture geometry; it does not modify the source BSP mesh, source materials, preview state, or production atlas.
+
+### Build verification
+
+- Add-on version: 0.21.28.
+- Push CI run 46561404375: success. Python compile, standalone tests, version read, Blender package assembly and artifact upload all passed.
+- PR CI run 46561411819 was still in progress when this note was written; push CI is the completed required verification.
+- Artifact ID 15445782429, size 361470 bytes, digest `sha256:bbb09cb7fa7c73455fbea5db5e754c99b67afbc886d2631da1864f53ab503cf9`.
+- Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46561404375/artifacts/15445782429
+- Package layout root is `quake_surface_studio/__init__.py`.
+- No Blender runtime validation by assistant. Next action: install this build and rerun the manual E1M1 probe. The decisive new lines are the target source-slot → temporary AOV-slot mapping and target face counts by original source slot.
+
+
+## 2026-12-01 — E1M1 slot-remap fix confirmed; shadow diagnostics next
+
+User ran the material-slot remap build on Blender 5.3.0, map `e1m1.bsp_QSS.001`, preview mode `source`. The report confirms:
+- Target chart still contains 21 faces and 2,301 rectangular chart positions; projected geometry coverage remains 892 centres, with 1,409 empty rectangle positions.
+- Original target source material slots are 7, 21 and 48. Their base texture Color outputs feed `Mix (Legacy).Color1`; lightmap Color outputs feed `Color2`.
+- Slot remapping is now correct: target polygon material indices are `[15, 43, 97]`, mapping source slots 7→15, 21→43, 48→97. Target face counts are 16, 2 and 3 respectively (21 total).
+- Known diffuse AOV tags 798 centres; temporary live/diffuse imported material AOV also tags 798. The ordinary full-scene AOV now tags 798 instead of zero. Ordinary Combined is nonzero (RGB mean 0.00282889, max 0.0241241); AOV mean/max 0.297924/1. This confirms the material-slot remap bug was a real cause of the previously black ordinary capture.
+- Known diffuse and imported live-material test Sun outputs are now similar in whole-image brightness: Combined mean 0.00236574 vs 0.00233743, max 0.0241241 for both. The earlier claim of a ~626× imported-material darkness is superseded; it was measured before the slot remap fix and is not a valid post-fix material comparison.
+- Per-slot unlit base-texture captures: slot 7 tagged 306, mean RGB 0.024968; slot 21 tagged 0, mean 0; slot 48 tagged 430, mean 0.0109611. Slot 21's zero tagged centres is a raster/visibility/sample result, not proof the packed image is black.
+- Known diffuse full-image mean is 0.00236574 in this run, much lower than the earlier pre-slot-fix run's 0.308309. Because the fixed slot mapping now restores the actual map's non-target material variants as occluders, shadowing/occlusion is a leading hypothesis, not a proven explanation. Whole-image averages include large empty/black regions and are not suitable as a luxel brightness metric.
+- The report confirms 254 map objects cloned; 252 imported lights (224 POINT, 28 SPOT; 20 SPOT energy zero); capture remains disposable; production atlas NOT MODIFIED.
+
+Code commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds:
+- Per-tagged-luxel RGB and luminance min/mean/max for known diffuse and imported live-material controls, using the AOV mask rather than the whole image.
+- A known-grey control rerender with the test Sun's `use_shadow=False`, preserving geometry/material/AOV and restoring the original Sun shadow flag in `finally`.
+- Reported shadowless output and a geometry-valid-but-untagged count; the main capture timing label now correctly describes all diagnostic passes.
+
+Push CI run `46563878476` was in progress when this handoff note was written. Do not distribute an installer or claim CI success until the workflow finishes and the artifact/package layout is verified. Blender runtime validation for commit a2c1e963 has not yet been performed. Next user test: rerun E1M1 and compare shadow-on versus shadow-off **tagged-centre luminance**, not whole-image mean. If shadowless brightness rises sharply, scene geometry occlusion/shadowing is responsible; if not, inspect Sun orientation/energy, normals and Eevee light settings. Keep atlas writes disabled and fail closed on missing samples.
+
+
+### Diagnostic build CI completion — commit a2c1e963
+
+Push workflow `46563878476` completed successfully. Job `unittest` passed Python module compilation, all 335 standalone tests, version read, Blender add-on package assembly, and installer artifact upload. The workflow log explicitly checked `test -f dist/quake_surface_studio/__init__.py`. Artifact: `Quake-Surface-Studio-v0.21.28-Blender-Install`, ID `15446412776`, size 362,276 bytes, SHA-256 `cb69755bb5e835683b74ab4a3126ea2fe54c18faccc99c241cd47e7920ae612d`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46563878476/artifacts/15446412776 . This verifies CI/package assembly only; no Blender 5.3 runtime test has been performed for commit a2c1e963.
+
+
+## 2026-12-01 — Clarification: previously identified source of lost static-world light
+
+The project has already identified a concrete photon-stealing mechanism in the earlier Cycles bake investigation: **inline brush models (moving/door/platform/train/secret-door-type bmodels) were being treated as static shadow casters**, blocking light from reaching world-model receivers.
+
+Evidence and implementation history:
+- In the 2026-11-14 user comparison of SLOPGATE Cycles lighting against ericw, the user identified moving brush entities (doors/platforms/etc.) incorrectly occluding light.
+- SLOPGATE 0.21.8 introduced a per-material Light Path shadow-ray transparency variant, but the bake operator replaced every material Surface with a plain Diffuse BSDF, bypassing that display graph during the actual bake.
+- SLOPGATE 0.21.9 added the same shadow-ray policy to the temporary bake material override. The user tested Blender 5.3 and confirmed lighting on movable objects now worked for the tested map.
+- The user later reported secret doors did not receive the same behavior. The handoff then identified the weakness: 0.21.9 used a hard-coded classname whitelist.
+- ericw's actual policy is entity-key based and applies to any inline brush model, independent of classname. World geometry is an occluder by default; inline bmodels do not block lighting rays by default. `_shadow 1` opts into full shadow casting; `_shadow -1` disables it. `_shadowself`, `_shadowworldonly`, and `_switchableshadow` are distinct policies with additional model-aware ray-filter semantics.
+- SLOPGATE 0.21.10 replaced the classname whitelist with `bsp.inline_model_shadow_policy(entity)`, resolving BSP inline model IDs to their owning entities. Current source uses the generic policy; `_shadowself`, `_shadowworldonly` and `_switchableshadow` are detected but conservatively treated as non-blocking until exact source-model/hit-model filtering is implemented.
+
+**Important distinction for the active Eevee chart experiment:** This prior Cycles issue is a known source of static-world light loss, and is a strong suspect for the new low-brightness world-chart capture because the disposable capture scene contains the full BSP geometry, including inline-model faces. But the latest E1M1 chart report does not yet prove that these bmodels are responsible for its low test-Sun brightness. Commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds a test-Sun shadow-off comparison, which can establish whether scene shadows generally cause the dim result. Because that comparison disables all test-Sun shadows, it will not by itself isolate inline bmodels from ordinary world geometry. If the shadow-off result is much brighter, the follow-up should compare full geometry against a disposable capture with inline-model faces excluded as shadow casters while retaining world-model geometry. Do not frame the question as an entirely unknown lighting problem; the established bmodel shadow-policy history must guide the next test.
+
+The known 0.21.9 user confirmation applies to the tested Cycles mover case; it is not proof that all Quake mover classes, special ericw shadow keys, or the new Eevee chart-capture backend are correct. Preserve that boundary.
+
+
+## 2026-12-01 — Eevee capture now applies Quake/ericw inline-model shadow policy
+
+### Implementation
+
+The previous Eevee chart capture cloned the BSP mesh as one renderable object. Although the importer had already assigned inline-model material variants for the Cycles shadow-ray path, Eevee capture had not explicitly enforced the model-level shadow policy. The capture now builds a separate temporary **shadow-only proxy** from the disposable BSP copy:
+
+- The visible BSP capture object is set to `visible_shadow = False`.
+- The proxy uses Blender 5.3 Eevee ray visibility: `visible_camera = False`, `visible_shadow = True`. The real map remains camera-visible; the proxy contributes only shadowing.
+- The proxy retains world-model (model 0) faces.
+- Inline bmodel faces are retained only when `bsp.inline_model_shadow_policy(entity)` resolves to `all` (for example `_shadow 1`). Default inline models and `_shadow -1` are excluded from shadow casting. Unmapped model IDs are conservatively excluded and reported.
+- Material surface policy is also applied to the proxy: ordinary render surfaces and `NODRAW_BLOCKER` / blocklight remain shadow casters; compiler-only `NODRAW` faces are removed.
+- The proxy is built from a BMesh copy of the temporary capture mesh. It does not modify the source BSP object or production atlas. Temporary proxy mesh datablocks are included in capture cleanup.
+- Probe output reports retained proxy face count, inline faces excluded by policy, NODRAW faces excluded, caster model IDs and unmapped model IDs.
+- Added pure BSP helper `inline_model_shadow_caster_ids()` and tests for default inline exclusion, explicit `_shadow 1`, world-model retention and unmapped-model fail-closed behavior.
+
+This uses Blender 5.3's documented object ray-visibility controls (camera and shadow) rather than relying on a Cycles-only shader Light Path material trick. Blender API/manual references: `bpy.types.Object.visible_camera` and Eevee Object Properties → Visibility → Ray Visibility. The special ericw modes `_shadowself`, `_shadowworldonly` and `_switchableshadow` are still conservatively excluded from the static-world shadow proxy; exact receiver/source-model filtering for those modes is not implemented.
+
+### Build and verification
+
+- Source commit: `77bbf1c7b7b3e8dc78685bef3465e4efb90bcf50`.
+- Changed files: `bsp.py`, `eevee_lightmap_bake.py`, `tests/test_bsp29.py`.
+- CI run: `46566245598`, job `unittest` succeeded; 337 standalone tests passed; Python compilation and package assembly passed; CI verified `dist/quake_surface_studio/__init__.py`.
+- Blender installer artifact: ID `15447428623`, name `Quake-Surface-Studio-v0.21.28-Blender-Install`, size 364,105 bytes, SHA-256 `602cc3b44734f197b541a457cad08b59b2c21b8f966c841ceb4813b21a724c91`. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46566245598/artifacts/15447428623
+- Blender 5.3 runtime verification of the new proxy has **not** yet been performed. Do not claim the Eevee lighting fix is confirmed until the user runs the E1M1 chart probe with this build.
+
+### Required confirmation probe
+
+Run the same one-chart E1M1 test. Check that the report shows world model 0 in the proxy, expected inline model IDs excluded by policy, and no unmapped model IDs (or investigate any that appear). Compare tagged-luxel luminance against the previous ordinary capture (mean tagged luminance `0.0019226`) and, if the no-shadow control is present, compare shadow-on/off tagged-centre luminance. The production atlas must remain untouched. If the proxy construction raises a Blender API/BMesh error, fix that before interpreting lighting values. A brighter result supports the bmodel policy diagnosis; a similar result means this known shadow issue is corrected in the capture path but another cause of low brightness remains.
+
+
+## 2026-12-01 — E1M1 shadow-proxy probe: current receiver geometry self-shadowing is the leading cause
+
+### User Blender 5.3 runtime report
+
+The user ran commit `77bbf1c7b7b3e8dc78685bef3465e4efb90bcf50` on E1M1. The Eevee shadow proxy was built successfully:
+- Shadow proxy faces: 6,148.
+- Inline-model faces excluded by ericw policy: 457.
+- Shadow-casting BSP model IDs: `[0]` (world model only).
+- Unmapped inline model IDs: none.
+- Capture scene contains 2 meshes (visible receiver BSP copy plus shadow proxy).
+- Production atlas: not modified.
+
+The known diffuse control's AOV still tags 798 chart luxel centres. The critical paired measurement:
+- With Sun shadows enabled, known-grey tagged-centre mean luminance = `0.000351049` according to the report's min/mean/max line? **Correction:** that line is `min=0.000351049, mean=0.000317509, max=0.0221111` as printed in the user's report; min/mean ordering should be preserved exactly as labelled by the report. (The overall line says min/mean/max.)
+- With Sun shadows disabled, tagged-centre luminance min/mean/max = `0.522949 / 0.984453 / 1.03516`.
+- Thus the no-shadow mean is roughly 3,100× the shadow-on mean. The imported live-material shadow-on tagged-centre mean is `0.000275203`.
+- The proxy has already excluded all 457 inline-model faces and allows only world model 0 to cast shadows. Therefore this test does **not** implicate inline bmodels as the remaining source of this near-black shadow-on result.
+- The proxy still contained the 21 current chart receiver faces. It is an exact geometry duplicate of the visible receiver mesh, and it can cast those same receiver faces' shadows onto the coincident visible receiver surface. The dramatic shadow-on/off delta makes receiver self-shadowing / shadow-map acne from those duplicated target faces the leading diagnosis. This is a strong inference from the paired measurement, not yet runtime-confirmed until the target faces are removed from the proxy and retested.
+
+The older Cycles inline-bmodel photon-loss bug remains a real, separately user-confirmed issue for its tested case. But it is not the explanation for the current Eevee result: the Eevee proxy already excludes inline models and remains very dark with world-only shadows enabled.
+
+### Corrective implementation
+
+Commits on `feature/eevee-chart-lightmap-bake`:
+- `e795d3c609a591bf3c6e598723f16232652dfdc2`: adds pure `bsp.eevee_shadow_proxy_face_mask()`, combining model policy, Quake surface shadow policy and receiver-face exclusions.
+- `055d1068bf53d785263ce210365527d30c06843c`: adds tests confirming current receiver faces are removed, default inline models remain excluded, explicit `_shadow 1` models remain eligible, surface-policy blockers are respected, and metadata length mismatch fails.
+- `893b12fcd4528174a012a51d76a948e1556743e7`: Eevee shadow proxy receives `target_polygon_indices` and excludes the current chart's 21 receiver faces from its own shadow proxy. World model geometry outside the chart remains as the occluder; other inline models continue to obey ericw policy. Probe output now reports receiver-chart faces excluded and surface-policy faces excluded.
+
+This is capture-scene-only geometry. It does not modify the source BSP, original map object, production atlas, Cycles bake implementation or ericw integration. It preserves world geometry outside the active receiver chart as shadow casters. Special ericw modes remain conservatively non-shadowing until model-aware source/hit filtering exists.
+
+### Verification status
+
+- Previous shadow-proxy build `77bbf1c7b7b3e8dc78685bef3465e4efb90bcf50`: CI run `46566245598` succeeded; 337 standalone tests passed; Blender package assembly verified `dist/quake_surface_studio/__init__.py`. Artifact ID `15447428623`, size 364,105 bytes, SHA-256 `602cc3b44734f197b541a457cad08b59b2c21b8f966c841ceb4813b21a724c91`.
+- Corrective receiver-self-shadow exclusion build source commit: `893b12fcd4528174a012a51d76a948e1556743e7`.
+- CI for that exact commit was queued/in progress when this note was written. Do not distribute or claim the new build passes until the exact-head workflow completes and its artifact/package layout is checked.
+- Blender runtime validation of the receiver exclusion remains pending. Re-run the same one-chart E1M1 probe. The key expected new line is `Receiver chart faces excluded from their own shadow proxy: 21`. Compare known diffuse tagged-centre luminance with the previous shadow-on mean `0.000317509`. If it rises materially while retaining world occlusion, the self-shadow diagnosis is confirmed. If it stays dark, investigate legitimate world-geometry occlusion, Sun direction/bias and shadow-map precision next.
+- Production atlas must remain untouched. Missing samples continue to fail closed; do not black-fill.
+
+
+### Follow-up correction — report statistic consistency and CI test expectations
+
+The user's shadow-on tagged-centre luminance line is printed as min/mean/max `0.000351049 / 0.000317509 / 0.0221111`. Its first value is greater than its mean, which is mathematically impossible for a min/mean/max triple. Do not quote the roughly 3,100× ratio derived from that shadow-on mean as a verified measurement until the probe is rerun and the discrepancy explained. The paired whole-image Combined means are internally plausible (`0.00236574` with shadows vs `0.310637` without shadows, about 131×), and the shadowless tagged-centre stats are internally ordered (`0.522949 / 0.984453 / 1.03516`). The directional evidence remains strong that shadow visibility is responsible for most of the brightness loss, but exact tagged-centre attenuation needs a corrected/repeated report.
+
+The first CI run for receiver-face exclusion failed one new standalone test because its expected category counts did not follow the helper's intentional priority order: an inline face excluded by model shadow policy is counted as an inline-model exclusion before checking its surface flag. The implementation and compilation passed. The test expectation was corrected in commit `5d1ae458f698382d598c781f1fff75a7f0169089`; the workflow for this exact commit has not yet been verified at the time of this note. Do not use the failed `893b12f` installer (none was produced) and do not claim the corrected build is CI-green until exact-head CI succeeds.
+
+
+### Corrected receiver-self-shadow build — CI verified
+
+The shadow proxy's current-chart receiver-face exclusion is included in source commit `893b12fcd4528174a012a51d76a948e1556743e7`; the final test correction is commit `5d1ae458f698382d598c781f1fff75a7f0169089`. The two exact-head GitHub Actions runs `46567957992` (push) and `46567952389` (PR) both succeeded. Each ran Python compilation, **339 standalone tests**, add-on version read, package assembly and artifact upload. The workflow explicitly checked `dist/quake_surface_studio/__init__.py`.
+
+Installer: `Quake-Surface-Studio-v0.21.28-Blender-Install`, artifact ID `15448328365`, size 364,898 bytes, SHA-256 `89576338ddfcbe3c9c183a8e24afce3c25e1358ed6dada2647d30563d86bcd95`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46567957992/artifacts/15448328365 . This is CI/package verification only; the user must still run this build in Blender 5.3. The earlier failed CI runs for the first receiver-exclusion test were caused by an incorrect expected diagnostic category count and produced no install artifact; the test was corrected and both subsequent exact-head runs passed.
+
+## 2026-12-01 — Eevee receiver self-shadow exclusion confirmed on E1M1 chart 1
+
+### User Blender 5.3.0 runtime report
+
+The follow-up E1M1 probe reports that the current chart's receiver faces are now excluded from the temporary shadow proxy:
+- Chart 1 has 21 target faces; **21 receiver faces excluded** from the proxy.
+- Proxy retains 6,127 faces; 457 inline-model faces are excluded by ericw policy.
+- Only BSP model 0 (world geometry) remains eligible to cast shadows; no unmapped inline model IDs.
+- The production atlas was not modified; all 32-bit EXR captures remained diagnostic outputs.
+- The capture still tags 798/2,301 chart centres. Geometry projection estimates 892 valid centres, leaving **94 projected geometry-valid centres not tagged**. The other 1,409 positions are empty space inside the rectangular chart grid, not failed samples.
+- No out-of-bounds or non-finite samples were reported.
+
+The known opaque diffuse control now reports tagged-centre mean luminance **0.944983 with shadows enabled**, compared with **0.984453 with shadows disabled**. The shadow-on result is therefore close to the no-shadow result (about a 4% mean reduction), unlike the earlier near-black shadow-on capture. This confirms the receiver-face self-shadow diagnosis for this chart. The minimum shadow-on tagged luminance is still 0, so a small number of samples may remain fully occluded; the mean does not imply that every luxel is lit.
+
+The report did not include the source commit or installer artifact identity. Do not associate this runtime result with a particular SHA or package unless independently confirmed.
+
+### Material interpretation correction
+
+The report's imported-material test under a known Sun has tagged-centre mean luminance 0.0277898, versus 0.944983 for the neutral 0.65-grey control. This is not an apples-to-apples material comparison: the imported Quake base textures are dark, their image nodes are tagged sRGB, and the EXR output is scene-linear.
+
+The source-image diagnostic averages are 0.170792 for slot 7 and 0.0992953 for slot 48. Applying the sRGB transfer function to those averages gives approximately 0.02472 and 0.00991 linear, close to the captured unlit albedo means 0.024968 and 0.010961. The low EXR values are therefore broadly consistent with normal sRGB-to-linear conversion and dark source albedo, not evidence by themselves of a broken material or lighting path. The direct conversion of an average is only a scale comparison, not a substitute for per-pixel image sampling.
+
+Slot 21 has two target faces and no tagged centre in its isolated albedo pass. This does not establish a shader failure; its geometry may not contain a full luxel centre. Do not silently fill such positions.
+
+The report's final ordinary Combined pass was run with preview mode = source. It preserves the source-preview shader and is not a clean measurement of the live/diffuse lighting path. The imported-material-under-known-Sun pass explicitly forces temporary live/diffuse materials and is the relevant material-path check.
+
+### Next diagnostic
+
+Instrument the visibility/emission diagnostic at the same chart luxel centres. Compare visible receiver centres against AOV-tagged centres to determine whether the remaining 94 positions are hidden by other geometry or lost in the material/AOV path. Then test additional charts (including different orientations and inline models) before any atlas write path is designed. Keep Eevee opt-in; Cycles, ericw integration and production atlas remain untouched.
+
+### Follow-up diagnostic build — SLOPGATE 0.21.29
+
+Source commit: ee131174661de45d4306e5282a4619d07a978a4c. This adds a second AOV render to the target-emission visibility diagnostic and samples it at the same chart luxel centres as the normal capture AOV. The report now shows:
+- target-emission visibility AOV tagged centres;
+- projected geometry-valid centres missed by the emission visibility AOV;
+- normal capture AOV tagged centres;
+- the difference between the two counts;
+- a separate visibility-AOV EXR path.
+
+Interpretation: if emission visibility tags more centres than the normal capture AOV, the ordinary material/AOV path is losing pixels; if both counts are similarly low, camera occlusion is the stronger explanation. The diagnostic remains disposable-scene-only and does not write to the production atlas.
+
+The add-on version is 0.21.29. The first CI attempt at commit 7d4efa5881702a022b6987099be3bf67fa7cb7a6 failed one existing test because the sidebar constant still displayed 0.21.28. Commit ee131174661de45d4306e5282a4619d07a978a4c aligned ADDON_VERSION with bl_info; no rendering test failed.
+
+Exact-head CI for ee131174661de45d4306e5282a4619d07a978a4c:
+- Push run 46569932410: success.
+- PR run 46569938672: success.
+- 339 standalone tests passed; Python module compilation passed.
+- Add-on package assembly passed and CI verified dist/quake_surface_studio/__init__.py.
+- Installer artifact: Quake-Surface-Studio-v0.21.29-Blender-Install, artifact ID 15449591915, 365,087 bytes, SHA-256 2ccc79e1a14d4f51f07142c41777dff6261b2e21c1d6b5769cfbe335f78c30e, expires 2027-03-01.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46569932410/artifacts/15449591915
+
+This verifies source CI and package assembly only. No Blender runtime test has yet been reported for the new visibility-AOV diagnostic in 0.21.29.
+
+
+
+## Current session update — 2026-12-01: 0.21.31 Eevee runtime feedback
+
+- User installed SLOPGATE 0.21.31 in Blender 5.3 on Linux.
+- Two distinct reported exceptions: (1) `can only assign array (not "tuple") to array slice`; (2) latest report: `Eevee could not capture 17 receiver luxels in chart 1`, first coordinates `(0,0), (6,0), (0,1), (0,2), (0,3), (0,4), (0,5), (0,6)`. User confirms production atlas remained unmodified.
+- The 17-sample failure is a capture-coverage validation failure; do not black-fill or partially commit. Need the full chart report to distinguish empty grid positions from emission-visibility/AOV/raster misses.
+- The tuple/array-slice TypeError is separate; obtain full traceback to identify exact assignment before patching.
+- **Critical source audit caveat:** PR #7 head inspected 2026-12-01 is `e840cad9ebcb2fa4625e43652f4a4ca993f3f811`. Current branch `addon.py` expects `bake_world_charts()` to return production atlas fields (`pixels`, dimensions, receiver face list, captured/expected luxels), but the branch's `eevee_lightmap_bake.py` currently has an experimental-probe module header and returns diagnostic report/output paths/counts instead. This source contract mismatch must be resolved and exact installer contents verified before further code edits or packaging. Do not assume the user's installed ZIP exactly matches this branch snapshot.
+- User's updated style preference: accessible, technically sound game-magazine writing for game enthusiasts. Do not use the prior Carmack/Romero persona framing or exaggerated role-play.
+- Detailed dialogue/result appended to `ai chat history/Slipgate_Chat_History_Clean.md` in commit `12e8939012766810a896ba3eb810c21920eac4d6`.

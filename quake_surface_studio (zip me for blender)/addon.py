@@ -25,11 +25,11 @@ from bpy.props import StringProperty, FloatProperty, FloatVectorProperty, BoolPr
 from bpy.types import Operator, Panel, Menu
 from bpy_extras.io_utils import ImportHelper, ExportHelper
 
-from . import bsp, color, lighting as lighting_utils, light_node_utils, material_utils, lightmap_export as lightmap_export_utils, map_sync, surface_policy
+from . import bsp, color, lighting as lighting_utils, light_node_utils, material_utils, lightmap_export as lightmap_export_utils, map_sync, surface_policy, eevee_lightmap_bake
 from . import export_validation, quake_paths, external_tools, texture_export, navigation_utils, toolbar_utils, visibility_utils, viewport_utils, palette_utils, bake_scope as bake_scope_utils, bake_stats as bake_stats_utils, image_undo
 
 
-ADDON_VERSION = (0, 21, 28)
+ADDON_VERSION = (0, 21, 32)
 
 # Quake mapping convention: one map unit is conventionally treated as one inch.
 # Blender scene units are metres, so this keeps movement and light distances intuitive.
@@ -9074,9 +9074,14 @@ class QSS_OT_bake_scene_lights(Operator):
         try:
             if image is not None:
                 transaction = image_undo.begin(obj, [image])
-            result = self._execute_object_mode(
-                context, target_face_indices=target_faces, bake_scope_name=scope_label
-            )
+            if str(getattr(context.scene, 'qss_bake_backend', 'CYCLES')) == 'EEVEE':
+                result = self._execute_eevee_object_mode(
+                    context, target_face_indices=target_faces, bake_scope_name=scope_label
+                )
+            else:
+                result = self._execute_object_mode(
+                    context, target_face_indices=target_faces, bake_scope_name=scope_label
+                )
             if transaction is not None:
                 if "FINISHED" in result:
                     backup_image = bpy.data.images.get(obj.get("qss_last_bake_backup", ""))
@@ -9118,6 +9123,156 @@ class QSS_OT_bake_scene_lights(Operator):
                     bpy.ops.object.mode_set(mode="EDIT")
                 except Exception as exc:
                     print(f"SLOPGATE: could not restore Edit Mode after bake: {exc}")
+
+    def _execute_eevee_object_mode(self, context, target_face_indices=None, bake_scope_name='FULL'):
+        """Bake supported world charts with Eevee into the existing transactional atlas."""
+        obj = context.object
+        scene = context.scene
+        image = bpy.data.images.get(obj.get("qss_lightmap_image_name", ""))
+        if image is None:
+            self.report({"ERROR"}, "The QSS lightmap atlas is missing; re-import the BSP.")
+            return {"CANCELLED"}
+        imported_lights = [
+            item for item in _qss_active_map_objects(scene, obj)
+            if item.type == "LIGHT" and item.get("qss_light_role") in {
+                "quake_entity_light", "quake_world_sunlight"
+            }
+        ]
+        if not imported_lights:
+            self.report({"ERROR"}, "No imported Quake lights are present in this scene.")
+            return {"CANCELLED"}
+        if float(scene.qss_light_energy_scale) <= 0.0:
+            self.report({"ERROR"}, "Live light scale is 0. Set it above 0 before baking.")
+            return {"CANCELLED"}
+        output_scale = float(getattr(scene, "qss_bake_output_scale", 1.0))
+        if not math.isfinite(output_scale) or output_scale <= 0.0:
+            self.report({"ERROR"}, "Bake brightness must be a finite value above 0.")
+            return {"CANCELLED"}
+
+        started = time.perf_counter()
+        snapshot = None
+        temp_image = None
+        try:
+            profiles = _qss_native_delay_profiles_normalized(
+                _qss_config_settings().get("native_delay_profiles", {})
+            )
+            _apply_quake_light_energy_scale(scene, delay_profiles=profiles)
+            obj["qss_last_bake_attempt_engine"] = "BLENDER_EEVEE_NEXT"
+            obj["qss_last_bake_attempt_backend"] = "EEVEE"
+            self.report({"INFO"}, "Eevee is capturing Quake lightmap charts; the atlas remains untouched until validation completes.")
+            result = eevee_lightmap_bake.bake_world_charts(
+                context, obj, target_face_indices=target_face_indices,
+                sample_spacing=16.0, guard_pixels=2, render_samples=64,
+            )
+            pixels = result["pixels"]
+            width, height = int(result["width"]), int(result["height"])
+            receiver_faces = list(result["receiver_faces"])
+            if not receiver_faces or result["captured_luxels"] != result["expected_luxels"]:
+                raise bsp.BSPError("Eevee receiver coverage validation failed; the atlas was not changed.")
+
+            temp_image = bpy.data.images.new(
+                name=f"QSS_EeveeValidation_{obj.name}",
+                width=width, height=height, alpha=True, float_buffer=True,
+            )
+            temp_image.colorspace_settings.name = "Non-Color"
+            temp_image.pixels.foreach_set(pixels)
+            temp_image.update()
+
+            source_image = bpy.data.images.get(obj.get("qss_original_lightmap_backup", ""))
+            source_values = (
+                _lightmap_sample_luminances(obj, source_image, receiver_faces)
+                if source_image is not None else []
+            )
+            source_mean = sum(source_values) / len(source_values) if source_values else 0.0
+            bake_values = _lightmap_sample_luminances(obj, temp_image, receiver_faces)
+            if not bake_values or any(not math.isfinite(float(value)) for value in bake_values):
+                raise bsp.BSPError("Eevee produced missing or non-finite luxel samples; no atlas pixels were changed.")
+            raw_mean = sum(bake_values) / len(bake_values)
+            if raw_mean <= 1e-8:
+                raise bsp.BSPError("Eevee completed but all sampled receiver luxels are black. The atlas was not changed.")
+
+            atlas_match = 1.0
+            if bool(getattr(scene, "qss_bake_match_source", False)) and source_mean > 1e-8:
+                atlas_match = lighting_utils.bake_atlas_match_scale(source_mean, raw_mean)
+            post_scale = output_scale * atlas_match
+
+            resolution = _qss_lightmap_pixel_scale(obj, image)
+            margin = lighting_utils.lightmap_bake_margin_pixels(
+                int(obj.get("qss_lightmap_gutter", 2)), resolution
+            )
+            core_rectangles = _qss_partial_lightmap_rectangles(
+                obj, image, receiver_faces, padding=0
+            )
+            bake_scope_utils.dilate_rgba_gutters(
+                pixels, width, height, core_rectangles, padding=margin
+            )
+
+            snapshot = _make_image_snapshot(image, "QSS_PreviousEeveeBake")
+            if target_face_indices is None:
+                for offset in range(0, len(pixels), 4):
+                    pixels[offset] = max(0.0, float(pixels[offset]) * post_scale)
+                    pixels[offset + 1] = max(0.0, float(pixels[offset + 1]) * post_scale)
+                    pixels[offset + 2] = max(0.0, float(pixels[offset + 2]) * post_scale)
+                    pixels[offset + 3] = 1.0
+                image.pixels.foreach_set(pixels)
+            else:
+                merged = array.array("f", [0.0]) * (width * height * 4)
+                snapshot.pixels.foreach_get(merged)
+                rectangles = _qss_partial_lightmap_rectangles(
+                    obj, image, receiver_faces, padding=margin
+                )
+                changed = bake_scope_utils.merge_rgba_regions(
+                    merged, pixels, width, height, rectangles, factor=post_scale
+                )
+                if changed <= 0:
+                    raise bsp.BSPError("The selected Eevee bake did not cover any atlas pixels.")
+                image.pixels.foreach_set(merged)
+                obj["qss_last_bake_partial_pixels"] = int(changed)
+            image.update()
+            try:
+                image.pack()
+            except RuntimeError:
+                pass
+
+            final_values = _lightmap_sample_luminances(obj, image, receiver_faces)
+            obj["qss_last_bake_backup"] = snapshot.name
+            obj["qss_lightmap_source"] = "eevee_bake_from_quake_entities"
+            obj["qss_lightmap_gradient_baked"] = True
+            obj["qss_baked_lightmap_image_name"] = image.name
+            obj["qss_last_bake_engine"] = "EEVEE"
+            obj["qss_last_bake_backend"] = "EEVEE"
+            obj["qss_last_bake_receiver_faces"] = len(receiver_faces)
+            obj["qss_last_bake_charts"] = int(result["charts"])
+            obj["qss_last_bake_samples"] = int(result["captured_luxels"])
+            obj["qss_last_bake_expected_samples"] = int(result["expected_luxels"])
+            obj["qss_last_bake_luxel_mean"] = float(sum(final_values) / max(1, len(final_values)))
+            obj["qss_last_bake_luxel_max"] = float(max(final_values, default=0.0))
+            obj["qss_last_bake_raw_mean"] = float(raw_mean)
+            obj["qss_last_bake_source_mean"] = float(source_mean)
+            obj["qss_last_bake_output_scale"] = float(post_scale)
+            obj["qss_last_bake_duration_seconds"] = float(time.perf_counter() - started)
+            obj["qss_last_bake_eevee_seconds"] = float(result["duration"])
+            obj["qss_last_bake_bounces"] = 0
+            obj["qss_last_bake_scope"] = str(bake_scope_name)
+            obj["qss_last_bake_backup"] = snapshot.name
+            _set_lighting_preview(context, obj, "baked")
+            self.report(
+                {"INFO"},
+                f"Eevee bake complete: {result['captured_luxels']} luxels across "
+                f"{result['charts']} charts; mean {obj['qss_last_bake_luxel_mean']:.4g}. "
+                "Direct lighting and shadows only; diffuse GI is not included yet.",
+            )
+            snapshot = None
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, f"Eevee bake failed; the atlas was not committed: {exc}")
+            _qss_log("ERROR", "eevee-bake", str(exc))
+            return {"CANCELLED"}
+        finally:
+            if temp_image is not None and temp_image.name in bpy.data.images:
+                bpy.data.images.remove(temp_image)
+            if snapshot is not None and snapshot.name in bpy.data.images:
+                bpy.data.images.remove(snapshot)
 
     def _execute_object_mode(self, context, target_face_indices=None, bake_scope_name='FULL'):
         obj = context.object
@@ -12882,11 +13037,15 @@ class QSS_PT_lighting(Panel):
 
         bake = layout.column(align=True)
         bake.enabled = context.mode in {"OBJECT", "EDIT_MESH"} and mode in {"realtime", "cycles"} and obj.get("qss_light_entity_count", 0) > 0
+        bake.prop(context.scene, "qss_bake_backend", text="Bake Backend")
         bake.prop(context.scene, "qss_bake_only_selected_faces", text="Only Selected Faces")
-        bake.prop(
-            context.scene, "qss_bake_bounces",
-            text="Indirect Bounces",
-        )
+        if context.scene.qss_bake_backend == 'CYCLES':
+            bake.prop(
+                context.scene, "qss_bake_bounces",
+                text="Indirect Bounces",
+            )
+        else:
+            bake.label(text="Eevee: direct lighting + shadows; indirect GI is not available in this first backend.", icon="INFO")
         bake.prop(
             context.scene, "qss_bake_match_source",
             text="Match Source Brightness",
@@ -12897,8 +13056,8 @@ class QSS_PT_lighting(Panel):
                 icon="INFO",
             )
         bake.operator(QSS_OT_bake_scene_lights.bl_idname, text="Bake Lightmap", icon="RENDER_STILL")
-        if mode == "realtime":
-            layout.label(text="Eevee preview selected; baking currently uses the Cycles backend.", icon="INFO")
+        if mode == "realtime" and context.scene.qss_bake_backend == 'CYCLES':
+            layout.label(text="Eevee preview is active; bake backend remains Cycles.", icon="INFO")
         if obj.get("qss_last_quake_bake_error"):
             row = layout.row()
             row.alert = True
@@ -13083,7 +13242,7 @@ def _remove_scene_properties():
         'qss_import_lightmap_resolution', 'qss_decoupled_world_units_per_luxel',
         'qss_bake_output_scale', 'qss_bake_bounces', 'qss_bake_match_source', 'qss_mmb_fps_walk',
         'qss_quake_bake_shadows', 'qss_quake_bake_gate', 'qss_paint_color_picker',
-        'qss_bake_only_selected_faces',
+        'qss_bake_only_selected_faces', 'qss_bake_backend',
     ):
         if hasattr(bpy.types.Scene, name):
             try:
@@ -13313,6 +13472,15 @@ def register():
             name="Only Selected Faces",
             description="Bake only selected BSP faces in Mesh Edit Mode; turn off to bake the entire map",
             default=False,
+        )
+        bpy.types.Scene.qss_bake_backend = EnumProperty(
+            name="Bake Backend",
+            description="Choose the renderer used to generate the lightmap atlas",
+            items=(
+                ('CYCLES', "Cycles", "Path-traced bake with diffuse bounce support"),
+                ('EEVEE', "Eevee", "Real-time direct-light bake with Quake-policy shadow geometry; no diffuse GI bounces yet"),
+            ),
+            default='CYCLES',
         )
         bpy.types.Scene.qss_bake_output_scale = FloatProperty(
             name='Bake brightness', description='Linear post-bake multiplier for the generated lightmap; separate from actual lamp energy',

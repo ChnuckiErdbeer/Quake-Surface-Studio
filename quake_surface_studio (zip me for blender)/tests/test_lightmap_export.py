@@ -468,6 +468,80 @@ class WorldAlignedLightmapChartTests(unittest.TestCase):
         self.assertAlmostEqual(first[1], 973.5)
 
 
+class WorldChartCaptureLayoutTests(unittest.TestCase):
+    def setUp(self):
+        self.chart = {
+            "axis_s": (1.0, 0.0, 0.0),
+            "axis_t": (0.0, 1.0, 0.0),
+            "normal": (0.0, 0.0, 1.0),
+            "distance": 8.0,
+            "s_min": 32.0,
+            "t_min": -16.0,
+            "width": 3,
+            "height": 2,
+        }
+
+    def test_capture_frame_centres_the_luxel_grid_and_adds_guard_pixels(self):
+        layout = lightmap_export.world_chart_capture_layout(
+            self.chart, sample_spacing=16.0, guard_pixels=2
+        )
+        self.assertEqual((layout["width"], layout["height"]), (7, 6))
+        self.assertEqual((layout["chart_width"], layout["chart_height"]), (3, 2))
+        self.assertEqual(layout["orthographic_width"], 112.0)
+        self.assertEqual(layout["orthographic_height"], 96.0)
+        self.assertEqual(layout["center"], (48.0, -8.0, 8.0))
+        self.assertEqual(layout["first_luxel"], (32.0, -16.0, 8.0))
+
+    def test_capture_pixel_centres_match_existing_chart_luxel_order(self):
+        layout = lightmap_export.world_chart_capture_layout(
+            self.chart, sample_spacing=16.0, guard_pixels=2
+        )
+        first = lightmap_export.world_chart_capture_pixel_coordinates(
+            32.0, -16.0, layout
+        )
+        last = lightmap_export.world_chart_capture_pixel_coordinates(
+            64.0, 0.0, layout
+        )
+        self.assertEqual(first, (2.0, 3.0))
+        self.assertEqual(last, (4.0, 2.0))
+
+    def test_capture_without_guard_pixels_keeps_first_luxel_at_first_pixel(self):
+        layout = lightmap_export.world_chart_capture_layout(
+            self.chart, sample_spacing=16.0, guard_pixels=0
+        )
+        self.assertEqual(
+            lightmap_export.world_chart_capture_pixel_coordinates(
+                32.0, -16.0, layout
+            ),
+            (0.0, 1.0),
+        )
+
+    def test_capture_layout_rejects_non_orthonormal_or_left_handed_basis(self):
+        invalid = dict(self.chart)
+        invalid["axis_t"] = (0.0, 0.0, 1.0)
+        with self.assertRaisesRegex(ValueError, "perpendicular|plane"):
+            lightmap_export.world_chart_capture_layout(invalid)
+
+        invalid = dict(self.chart)
+        invalid["axis_t"] = (0.0, -1.0, 0.0)
+        with self.assertRaisesRegex(ValueError, "right-handed"):
+            lightmap_export.world_chart_capture_layout(invalid)
+
+    def test_capture_layout_rejects_non_finite_and_invalid_dimensions(self):
+        invalid = dict(self.chart)
+        invalid["s_min"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "finite"):
+            lightmap_export.world_chart_capture_layout(invalid)
+
+        invalid = dict(self.chart)
+        invalid["width"] = 0
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            lightmap_export.world_chart_capture_layout(invalid)
+
+        with self.assertRaisesRegex(ValueError, "guard"):
+            lightmap_export.world_chart_capture_layout(self.chart, guard_pixels=-1)
+
+
 class WorldChartSamplingTests(unittest.TestCase):
     def test_float_sampling_preserves_hdr_values_while_export_stays_byte_clamped(self):
         size = 16

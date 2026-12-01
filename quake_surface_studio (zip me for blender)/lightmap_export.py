@@ -1129,6 +1129,161 @@ def resample_coplanar_chart_sources(chart, face_records, *, sample_spacing: int 
     return output, bytes(valid)
 
 
+def world_chart_capture_layout(
+    chart: Mapping[str, Any],
+    *,
+    sample_spacing: float = 16.0,
+    guard_pixels: int = 1,
+    camera_offset: float = 1024.0,
+    basis_tolerance: float = 1e-5,
+) -> dict[str, Any]:
+    """Describe an exact orthographic capture for a world-aligned lightmap chart.
+
+    The first chart luxel is at (s_min, t_min). Its capture pixel is at
+    (guard_pixels, guard_pixels), i.e. at the centre of that pixel. The
+    orthographic frame includes half a pixel of padding around the outside
+    sample centres, plus the requested whole-pixel guard band.
+
+    Returned basis vectors are in the chart's original Quake/map coordinate
+    frame. The Blender adapter must transform the centre as a point and the
+    axes as directions using the imported map object's transform.
+
+    Blender's image pixel buffers are bottom-up. Therefore the returned
+    capture pixel coordinates use x-right / y-bottom-up, matching
+    world_chart_pixel_coordinates() and the existing atlas sampler.
+    """
+    required = ("axis_s", "axis_t", "normal", "distance",
+                "s_min", "t_min", "width", "height")
+    missing = [name for name in required if name not in chart]
+    if missing:
+        raise ValueError(
+            "World chart capture is missing required fields: "
+            + ", ".join(missing)
+        )
+
+    def finite_vector(name):
+        values = tuple(float(value) for value in chart[name])
+        if len(values) != 3 or not all(math.isfinite(value) for value in values):
+            raise ValueError(f"World chart {name} must be a finite 3D vector.")
+        return values
+
+    axis_s = finite_vector("axis_s")
+    axis_t = finite_vector("axis_t")
+    normal = finite_vector("normal")
+    distance = float(chart["distance"])
+    s_min = float(chart["s_min"])
+    t_min = float(chart["t_min"])
+    spacing = float(sample_spacing)
+    width = int(chart["width"])
+    height = int(chart["height"])
+    guard = int(guard_pixels)
+    tolerance = float(basis_tolerance)
+
+    offset = float(camera_offset)
+    scalars = (distance, s_min, t_min, spacing, offset, tolerance)
+    if not all(math.isfinite(value) for value in scalars):
+        raise ValueError("World chart capture coordinates must be finite.")
+    if spacing <= 0.0:
+        raise ValueError("World chart capture sample spacing must be positive.")
+    if width <= 0 or height <= 0:
+        raise ValueError("World chart capture dimensions must be positive.")
+    if guard < 0:
+        raise ValueError("World chart capture guard pixels cannot be negative.")
+    if offset <= 0.0:
+        raise ValueError("World chart capture camera offset must be positive.")
+    if tolerance <= 0.0:
+        raise ValueError("World chart capture basis tolerance must be positive.")
+
+    def dot(first, second):
+        return sum(first[index] * second[index] for index in range(3))
+
+    def cross(first, second):
+        return (
+            first[1] * second[2] - first[2] * second[1],
+            first[2] * second[0] - first[0] * second[2],
+            first[0] * second[1] - first[1] * second[0],
+        )
+
+    for name, vector in (("axis_s", axis_s), ("axis_t", axis_t), ("normal", normal)):
+        if abs(dot(vector, vector) - 1.0) > tolerance:
+            raise ValueError(f"World chart {name} must be normalized.")
+    if abs(dot(axis_s, axis_t)) > tolerance:
+        raise ValueError("World chart axes must be perpendicular.")
+    if abs(dot(axis_s, normal)) > tolerance or abs(dot(axis_t, normal)) > tolerance:
+        raise ValueError("World chart axes must lie in the chart plane.")
+    handed_normal = cross(axis_s, axis_t)
+    if sum((handed_normal[i] - normal[i]) ** 2 for i in range(3)) > tolerance * tolerance:
+        raise ValueError("World chart basis must be right-handed (axis_s × axis_t = normal).")
+
+    capture_width = width + 2 * guard
+    capture_height = height + 2 * guard
+    center_s = s_min + (width - 1) * spacing * 0.5
+    center_t = t_min + (height - 1) * spacing * 0.5
+    center = tuple(
+        axis_s[i] * center_s + axis_t[i] * center_t + normal[i] * distance
+        for i in range(3)
+    )
+    camera_position = tuple(
+        center[i] + normal[i] * offset for i in range(3)
+    )
+    return {
+        "width": capture_width,
+        "height": capture_height,
+        "chart_width": width,
+        "chart_height": height,
+        "guard_pixels": guard,
+        "sample_spacing": spacing,
+        "orthographic_width": capture_width * spacing,
+        "orthographic_height": capture_height * spacing,
+        "center_s": center_s,
+        "center_t": center_t,
+        "center": center,
+        "camera_position": camera_position,
+        "camera_offset": offset,
+        "camera_local_x": axis_s,
+        "camera_local_y": axis_t,
+        "camera_local_z": normal,
+        "axis_s": axis_s,
+        "axis_t": axis_t,
+        "normal": normal,
+        "distance": distance,
+        "s_min": s_min,
+        "t_min": t_min,
+        "first_luxel": tuple(
+            axis_s[i] * s_min + axis_t[i] * t_min + normal[i] * distance
+            for i in range(3)
+        ),
+    }
+
+
+def world_chart_capture_pixel_coordinates(
+    world_s: float,
+    world_t: float,
+    layout: Mapping[str, Any],
+) -> tuple[float, float]:
+    """Map chart-plane coordinates to bottom-up capture pixel-centre space.
+
+    This deliberately uses the same t-axis inversion as the existing atlas
+    pixel helper. The Blender capture adapter must vertically flip the
+    compositor output before loading/sampling it, so the resulting pixel
+    buffer and the existing atlas convention agree.
+    """
+    spacing = float(layout["sample_spacing"])
+    s_min = float(layout.get("s_min", 0.0))
+    t_min = float(layout.get("t_min", 0.0))
+    guard = int(layout["guard_pixels"])
+    width = int(layout["width"])
+    height = int(layout["height"])
+    if spacing <= 0.0 or width <= 0 or height <= 0:
+        raise ValueError("Invalid world chart capture layout.")
+    if not all(math.isfinite(float(value)) for value in (world_s, world_t, spacing, s_min, t_min)):
+        raise ValueError("World chart capture coordinates must be finite.")
+    pixel_x = (float(world_s) - s_min) / spacing + guard
+    pixel_top_y = (float(world_t) - t_min) / spacing + guard
+    pixel_y = height - 1.0 - pixel_top_y
+    return pixel_x, pixel_y
+
+
 def world_chart_pixel_coordinates(
     world_s, world_t, atlas_x, atlas_y, chart_s_min, chart_t_min,
     gutter, lightmap_scale, resolution, image_size,
