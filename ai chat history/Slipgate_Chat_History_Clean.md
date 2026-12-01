@@ -16464,3 +16464,8 @@ The corrected material-slot mapping is now confirmed in Blender 5.3:
 Commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds a same-scene known-grey Sun rerender with shadows disabled, restores the Sun's original shadow flag in `finally`, and reports tagged-luxel RGB/luminance statistics for both the known-grey and imported live-material controls. It also reports projected geometry-valid centres that the normal AOV does not tag and clarifies total diagnostic pass timing. No production atlas or source material is changed.
 
 Push workflow `46563878476` was still in progress when the archive entry was written. Installer artifact/checksum not yet available. Blender runtime test for this diagnostic build remains pending.
+
+
+### Diagnostic build CI completion — commit a2c1e963
+
+Push workflow `46563878476` completed successfully. Job `unittest` passed Python module compilation, all 335 standalone tests, version read, Blender add-on package assembly, and installer artifact upload. The workflow log explicitly checked `test -f dist/quake_surface_studio/__init__.py`. Artifact: `Quake-Surface-Studio-v0.21.28-Blender-Install`, ID `15446412776`, size 362,276 bytes, SHA-256 `cb69755bb5e835683b74ab4a3126ea2fe54c18faccc99c241cd47e7920ae612d`, expires 2027-03-01. Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46563878476/artifacts/15446412776 . This verifies CI/package assembly only; no Blender 5.3 runtime test has been performed for commit a2c1e963.
