@@ -2637,3 +2637,23 @@ Latest code commits:
 - camera datablock cleanup: `4e446ef77de7abf906101557e8deb31a10936bf0`
 
 Stage 2b remains experimental and requires Blender 5.3 actual-map test before proceeding to atlas staging. Cycles, external ericw-tools and internal CPU solver are unchanged.
+
+
+## Eevee actual-map probe result — zero target coverage (2026-12-01)
+
+User ran the first actual-map probe on Blender 5.3.0 with `e1m1.bsp_QSS`: 254 cloned map objects, 2703 charts available, largest chart 21 faces / 59x39 luxels. Both Combined and AOV RGB statistics were exactly zero; 0/2301 luxel centres tagged. No out-of-bounds or non-finite samples. Two renders took 1.4593 s. Production atlas was not modified.
+
+This is a failed capture, not evidence that chart alignment or AOV masking works on real geometry. The failure appears upstream of luxel sampling because both beauty and AOV images are black.
+
+On `feature/eevee-chart-lightmap-bake`, commit `b3fa00964f10401bb3e7a9971a012554cab10367`:
+- Capture clone now forces the selected BSP receiver mesh `hide_render=False` in the disposable scene, even if source object was render-hidden. Other objects preserve their hide_render state.
+- Added per-chart geometry diagnostics: target vertex count, vertices in front of camera, vertices inside orthographic frame, projected pixel bounds, camera-space Z bounds, target polygon normal alignment to camera +Z, source/capture render-hidden state, and target material slot indices.
+- No changes to production map or atlas.
+
+CI run `46544882029` passed compilation, standalone tests, package assembly and artifact upload. Artifact ID `15438930294`, size 351874 bytes, GitHub digest `sha256:65aee398f02a112bb3e7a9971a012554cab10367` (see artifact metadata for authoritative digest: `65aee398f02a112bb3e7a9971a012554cab10367`). Blender runtime not yet verified.
+
+Next action: user installs this diagnostic build and reruns the same one-chart probe. Interpret geometry diagnostics first:
+- zero vertices in front => camera basis/position sign or transform mismatch;
+- vertices in front but zero inside => camera scale/frame mismatch;
+- vertices inside but all passes black => render visibility/collection, material/shader, or scene render configuration issue.
+Do not start atlas integration until nonzero receiver AOV coverage and valid Combined lighting are demonstrated on real map geometry.
