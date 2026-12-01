@@ -16628,3 +16628,28 @@ Exact-head CI for ee131174661de45d4306e5282a4619d07a978a4c:
 
 This verifies source CI and package assembly only. No Blender runtime test has yet been reported for the new visibility-AOV diagnostic in 0.21.29.
 
+
+
+## Eevee production bake backend — SLOPGATE 0.21.30
+
+Branch: `feature/eevee-chart-lightmap-bake`.
+
+The Eevee chart-capture spike is now wired into the production **Bake Lightmap** operator as an opt-in backend. Cycles remains the default. The operator's existing image-undo transaction wraps the Eevee path; capture renders occur in disposable scenes and the production atlas is not written until all requested charts pass coverage and finite-value validation.
+
+The first production implementation:
+- Captures world-aligned BSP receiver charts through Eevee Combined + a receiver AOV.
+- Uses temporary diffuse materials driven by each Quake base texture, rather than relying on whichever preview material graph is currently displayed.
+- Makes non-target BSP faces camera-transparent in the disposable capture scene while retaining the policy-filtered, camera-invisible shadow proxy. The current receiver chart is excluded from its own shadow proxy.
+- Reuses imported QSS lights and their active calibrated energy profiles.
+- Writes linear float RGB into the existing atlas, respects atlas resolution scale and gutters, and supports the existing selected-face/chart scope.
+- Rejects non-world-chart receiver faces, uncovered charts, missing receiver samples, non-finite luxels, and all-black results without committing atlas pixels.
+- Keeps Cycles as the default. Eevee currently provides direct lighting and shadows only; multi-bounce diffuse GI is not implemented.
+
+Source commits in this build:
+- Eevee capture backend: `00ff127e34f9697859f56c210c28fafdc2234d96`
+- Bake operator integration: `cedb4dee68d7113b9c4f77998750021b1f90a5a7`
+- Shadow proxy material-index preservation: `58f8c42b84d3b85da6ad76c7e8523987f543ce1e`
+- Version bump: `c4e4b6d320f8e09cb9dbeb4e0674ea127107e449`
+- Atlas pixel-scale coordinate correction: `db6ee4f1be884298ded8dd93a9f9340ad312875d`
+
+This is the first production wiring milestone, not a Blender runtime sign-off. CI compiles the add-on, runs the standalone suite, and packages the installer; the Eevee bake still requires Blender 5.3 runtime validation on a real map. In particular, verify full-map chart throughput, receiver coverage, material alpha/cutout behavior, light/shadow parity, partial-bake preservation, undo, and BSP export before treating Eevee as production-ready.
