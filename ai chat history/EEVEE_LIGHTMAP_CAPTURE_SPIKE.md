@@ -271,3 +271,7 @@ The user clarified the intended renderer architecture:
 - The branch is an isolated feature branch based on the successful AOV experiment; do not merge until CI and user runtime validation pass.
 
 **Status at this entry:** plan and source architecture inspected; no production implementation commits yet.
+
+
+### Follow-up fix — camera frame offset (2026-12-01)
+The first actual-map probe stopped before rendering with `KeyError: 'camera_offset'`: the camera setup expected an offset field that the transformed chart-frame dictionary did not return. Fixed by adding the computed world-space offset to the frame. Also removed a duplicate `pixel_size` key in that return dictionary. This failure was an adapter data-contract error, not a Blender render/AOV result. Awaiting CI and a repeat Blender 5.3 actual-map probe.
