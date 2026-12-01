@@ -16295,3 +16295,11 @@ The black Base Color is intentional in SLOPGATE's Original/Baked preview mode. I
 ### Corrective code
 
 Commit 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd routes the actual base texture image output to Emission for the unlit albedo diagnostic, reports QSS image roles and Color-output destinations, and switches temporary known-Sun material copies into the actual realtime/diffuse shader state (texture to Principled Base Color, baked Emission disconnected). Current preview mode is added to the report. Source materials, atlas and normal preview state remain untouched. CI pending at time of archive entry; no Blender runtime validation yet.
+
+### Corrective build result
+
+- Commit 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd; SLOPGATE 0.21.28.
+- Push CI 46557692986 and PR CI 46557701591 both passed. Push steps included compile, standalone tests, version read, Blender package assembly and upload.
+- Artifact ID 15443998124, size 360,720 bytes; digest sha256:606e372ba250e6b50a8ff450583d1cfab30d905083d3ca00b8b29641cecb6093.
+- Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46557692986/artifacts/15443998124
+- CI confirmed dist/quake_surface_studio/__init__.py in the package. Assistant has not run Blender runtime tests; user validation in Blender 5.3 remains necessary.
