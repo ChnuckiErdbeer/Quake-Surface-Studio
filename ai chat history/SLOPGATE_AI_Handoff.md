@@ -2657,3 +2657,29 @@ Next action: user installs this diagnostic build and reruns the same one-chart p
 - vertices in front but zero inside => camera scale/frame mismatch;
 - vertices inside but all passes black => render visibility/collection, material/shader, or scene render configuration issue.
 Do not start atlas integration until nonzero receiver AOV coverage and valid Combined lighting are demonstrated on real map geometry.
+
+
+## Eevee actual-map probe — geometry aligned, render black (2026-12-01)
+
+Latest user report on Blender 5.3.0 / `e1m1.bsp_QSS`:
+- 254 map objects cloned; 2703 charts; one chart captured (21 faces, 59x39 luxels).
+- All 103 target polygon vertices are in front of camera and inside the capture frame.
+- Projected bounds are approximately (2,2)-(60,40), exactly consistent with guard pixels and the 59x39 chart grid.
+- Camera-space Z is constant (-0.660644); target face normal dot camera +Z = 0.999999997.
+- Source and capture `hide_render=False`.
+- Yet Combined and AOV RGB are all zero and sample coverage is 0/2301.
+Conclusion: chart transform, orientation and framing are now strongly validated. Failure is in render visibility/material/capture scene configuration, not chart camera geometry. Do not infer shadow/AOV parity yet.
+
+Latest diagnostic commit on `feature/eevee-chart-lightmap-bake`:
+`2ed7c08796d4676e61845a92b28226a0abf38487`
+- Explicitly clears viewport hide state on the selected capture receiver copy.
+- Adds an unlit green emission diagnostic material assigned temporarily to target polygons, then restores polygon material indices.
+- Captures a third visibility EXR independent of imported materials and lighting.
+- Reports source/capture viewport-hidden state, capture scene/view-layer object counts, mesh/light counts, render-enabled lights, and emission diagnostic RGB statistics/path.
+- Original map materials/visibility and production atlas remain unchanged.
+
+CI PASS: run `46546648327`; compile, standalone tests, package assembly and upload all succeeded.
+Artifact ID `15438044381`, 352636 bytes, GitHub digest `sha256:69106bea660a70d2189a53aed3d75ab692231d758a8ac90c486c759c7e31b545`, expiry 2027-03-01.
+Blender runtime still requires user validation.
+
+Next: user installs this diagnostic build and reruns the same one-chart probe. If emission EXR is nonzero while Combined is black, inspect imported material/shader or lighting. If emission remains black despite geometry inside frame, inspect capture scene membership, view-layer inclusion, camera assignment and Eevee render invocation. If emission appears but AOV remains zero, debug Shader AOV output wiring separately. Continue to defer atlas integration until both receiver mask and beauty render are validated.
