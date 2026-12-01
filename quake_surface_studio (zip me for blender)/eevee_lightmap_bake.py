@@ -2257,8 +2257,11 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                             f"Eevee returned a non-finite luxel at chart {chart_index}, "
                             f"sample ({sx}, {sy})."
                         )
-                    atlas_x = (int(chart["atlas_x"]) + gutter + sx) * block
-                    atlas_top = (int(chart["atlas_y"]) + gutter + sy) * block
+                    # atlas_x/y and gutter are base-atlas pixels; the
+                    # per-luxel block is independently scaled by the working
+                    # resolution and imported lightmap pixel density.
+                    atlas_x = (int(chart["atlas_x"]) + gutter) * resolution + sx * block
+                    atlas_top = (int(chart["atlas_y"]) + gutter) * resolution + sy * block
                     if (atlas_x < 0 or atlas_x + block > width
                             or atlas_top < 0 or atlas_top + block > height):
                         raise RuntimeError(
