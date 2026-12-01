@@ -422,7 +422,12 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
                     created_curves.append(duplicate.data)
             capture_scene.collection.objects.link(duplicate)
             duplicate.matrix_world = source.matrix_world.copy()
-            duplicate.hide_render = bool(source.hide_render)
+            # The selected BSP mesh must always be render-visible in the
+            # disposable capture scene, even when a prior preview operation
+            # left the original object render-hidden. This only changes the copy.
+            duplicate.hide_render = (
+                False if source == bsp_obj else bool(source.hide_render)
+            )
             cloned_objects[source] = duplicate
 
         # Do not let a source parent reintroduce objects from the original scene.
@@ -585,6 +590,79 @@ def _render_pass(scene, compositor, output, source_socket, output_path, image_na
 def _remove_image(image):
     if image is not None and image.name in bpy.data.images:
         bpy.data.images.remove(image)
+
+
+def _chart_geometry_diagnostics(source_obj, capture_obj, chart, frame):
+    """Project target polygon vertices into camera space to diagnose empty captures."""
+    camera_inverse = frame["camera_matrix"].inverted_safe()
+    world_matrix = capture_obj.matrix_world
+    mesh = capture_obj.data
+    points = []
+    normals = []
+    for polygon_index in chart["polygon_indices"]:
+        if polygon_index < 0 or polygon_index >= len(mesh.polygons):
+            continue
+        polygon = mesh.polygons[polygon_index]
+        polygon_points = [
+            world_matrix @ mesh.vertices[vertex_index].co
+            for vertex_index in polygon.vertices
+        ]
+        points.extend(polygon_points)
+        if len(polygon_points) >= 3:
+            normal = (polygon_points[1] - polygon_points[0]).cross(
+                polygon_points[2] - polygon_points[0]
+            )
+            if normal.length > 1e-10:
+                normals.append(normal.normalized())
+
+    if not points:
+        return {
+            "vertices": 0, "front_vertices": 0, "inside_vertices": 0,
+            "pixel_bounds": None, "camera_z_bounds": None,
+            "normal_alignment": None,
+        }
+
+    camera_points = [camera_inverse @ point for point in points]
+    layout = frame["layout"]
+    pixel_size = float(frame["pixel_size"])
+    projected = [
+        (
+            (int(layout["width"]) - 1) * 0.5 + point.x / pixel_size,
+            (int(layout["height"]) - 1) * 0.5 + point.y / pixel_size,
+            point.z,
+        )
+        for point in camera_points
+    ]
+    orthographic_width = float(frame["orthographic_width"])
+    orthographic_height = float(frame["orthographic_height"])
+    front = [point for point in camera_points if point.z < -0.1]
+    inside = [
+        point for point in camera_points
+        if point.z < -0.1
+        and abs(point.x) <= orthographic_width * 0.5
+        and abs(point.y) <= orthographic_height * 0.5
+    ]
+    alignment = None
+    if normals:
+        alignment = sum(
+            normal.dot(frame["camera_z"]) for normal in normals
+        ) / len(normals)
+    return {
+        "vertices": len(points),
+        "front_vertices": len(front),
+        "inside_vertices": len(inside),
+        "pixel_bounds": (
+            min(point[0] for point in projected),
+            min(point[1] for point in projected),
+            max(point[0] for point in projected),
+            max(point[1] for point in projected),
+        ),
+        "camera_z_bounds": (
+            min(point.z for point in camera_points),
+            max(point.z for point in camera_points),
+        ),
+        "normal_alignment": alignment,
+    }
 
 
 def _chart_sample_pixel(frame, sx, sy):
@@ -772,6 +850,14 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
         )
         scene = state["scene"]
         try:
+            capture_obj = state["cloned_objects"][obj]
+            geometry_diagnostics = _chart_geometry_diagnostics(
+                obj, capture_obj, chart, frame
+            )
+            target_material_indices = sorted({
+                int(capture_obj.data.polygons[index].material_index)
+                for index in chart["polygon_indices"]
+            })
             _configure_capture_scene(scene, frame, output_dir, chart_index)
             camera = _setup_camera(scene, frame, state)
             view_layer = scene.view_layers[0]
@@ -851,6 +937,12 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Chart grid: {chart['width']} x {chart['height']} = {expected} luxels",
                 f"  Capture raster: {mask.size[0]} x {mask.size[1]}",
                 f"  Camera scale: {frame['orthographic_width']:.6g} x {frame['orthographic_height']:.6g} Blender units",
+                f"  Source BSP render-hidden: {bool(obj.hide_render)}; capture copy hidden: {bool(capture_obj.hide_render)}",
+                f"  Target polygon vertices: {geometry_diagnostics['vertices']}; in front of camera: {geometry_diagnostics['front_vertices']}; inside frame: {geometry_diagnostics['inside_vertices']}",
+                f"  Target geometry pixel bounds: {geometry_diagnostics['pixel_bounds']}",
+                f"  Target geometry camera-Z bounds: {geometry_diagnostics['camera_z_bounds']}",
+                f"  Target face normal dot camera +Z: {geometry_diagnostics['normal_alignment']}",
+                f"  Target polygon material indices: {target_material_indices}",
                 f"  Sample centres tagged: {tagged}/{expected}",
                 f"  Missing/occluded/outside samples: {missing}",
                 f"  Out-of-bounds samples: {out_of_bounds}",
