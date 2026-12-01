@@ -672,6 +672,41 @@ def inline_model_shadow_policy(entity: dict[str, str]) -> str:
     return "none"
 
 
+def inline_model_shadow_caster_ids(
+    face_model_ids: Sequence[int],
+    model_entities_by_id: dict[int | str, dict[str, str]],
+) -> tuple[set[int], dict[int, str], set[int]]:
+    """Return model IDs allowed to cast static-world shadows.
+
+    World model 0 is always a shadow caster. Inline brush models are excluded
+    unless their owning entity explicitly resolves to the full-shadow policy
+    ('_shadow' 1). The finer self/world-only/switchable modes remain excluded
+    until the capture backend can distinguish source and hit model IDs.
+    Inline model IDs without an owning entity are conservatively excluded and
+    returned separately for diagnostics.
+    """
+    model_ids = {int(model_id) for model_id in face_model_ids}
+    caster_ids = {0} if 0 in model_ids else set()
+    policy_by_model = {}
+    unmapped_model_ids = set()
+
+    for model_id in sorted(model_ids - {0}):
+        entity = model_entities_by_id.get(model_id)
+        if entity is None:
+            entity = model_entities_by_id.get(str(model_id))
+        if not isinstance(entity, dict):
+            policy_by_model[model_id] = "unmapped"
+            unmapped_model_ids.add(model_id)
+            continue
+
+        policy = inline_model_shadow_policy(entity)
+        policy_by_model[model_id] = policy
+        if policy == "all":
+            caster_ids.add(model_id)
+
+    return caster_ids, policy_by_model, unmapped_model_ids
+
+
 
 def transform_inline_model_position(position, entity: dict[str, str]) -> tuple[float, float, float]:
     """Apply a Quake brush entity's initial origin/angles to one model-local point.
