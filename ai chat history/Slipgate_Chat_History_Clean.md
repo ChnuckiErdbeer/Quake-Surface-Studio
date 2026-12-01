@@ -16157,3 +16157,10 @@ Interpretation: camera/geometry visibility is proven; the real-map source-materi
 ## 2026-12-01 — controlled known-material Eevee diagnostic
 
 Added commit `80765d6261fc83061ef1a7e4ecf63885a0b4ca35` on `feature/eevee-chart-lightmap-bake`. The real-map chart probe now renders a disposable control using an opaque Principled target material with a white Shader AOV and one known Sun light (energy 5.0, angle 0.5°), while hiding cloned map lights. It records source material name/Quake texture/surface policy/render method/Surface output link and control Combined/AOV statistics and luxel coverage. Temporary polygon assignments and map-light visibility are restored; original scene and production atlas remain untouched. This is diagnostic only; not a production baker fix. Blender 5.3 runtime validation is still required.
+
+
+## 2026-12-01 — E1M1 Eevee known-material result and next diagnostic
+
+User's controlled diffuse test on Blender 5.3 produced nonzero Combined (RGB min/mean/max 0 / 0.308309 / 1.03516) and AOV (0 / 0.297924 / 1) with 798 target centres tagged out of 2,301 rectangular chart positions. The imported-material ordinary capture remained black. Target source materials: slots 7, 21, 48; Principled surface output, RENDER policy, DITHERED render method. This confirms actual-map Combined and Shader AOV work with a controlled material and known Sun. It does not yet identify source shader vs map-light cause. Also note chart rectangle includes empty grid positions; valid receiver luxel centres must be calculated from target polygon coverage before classifying missing samples.
+
+Commit c8842eecc02f71616cf19a3fe1a4361269b571ec adds projected polygon coverage measurement, imported light energy diagnostics, and a copied-source-material AOV render under a known Sun with cloned map lights disabled. It restores temporary assignments and visibility. CI run 46551812753 passed; installer artifact 15442045260. User must run updated probe and return report before deciding imported material adaptation vs light conversion. No production atlas or baker writes yet.
