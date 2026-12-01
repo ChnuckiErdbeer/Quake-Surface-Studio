@@ -16653,3 +16653,36 @@ Source commits in this build:
 - Atlas pixel-scale coordinate correction: `db6ee4f1be884298ded8dd93a9f9340ad312875d`
 
 This is the first production wiring milestone, not a Blender runtime sign-off. CI compiles the add-on, runs the standalone suite, and packages the installer; the Eevee bake still requires Blender 5.3 runtime validation on a real map. In particular, verify full-map chart throughput, receiver coverage, material alpha/cutout behavior, light/shadow parity, partial-bake preservation, undo, and BSP export before treating Eevee as production-ready.
+
+
+## Eevee selected-chart coverage fix — SLOPGATE 0.21.31 (2026-12-01)
+
+The user tested the 0.21.30 Eevee backend and reported:
+
+```
+Eevee bake failed; the atlas was not committed:
+Eevee chart metadata does not cover 5629 receiver faces.
+No atlas pixels were changed.
+```
+
+Root cause: the 0.21.30 production preflight compared the selected bake's chart set against *all* map receiver faces. E1M1 includes 5,629 receiver faces outside the requested chart/scope, so a valid one-chart request was rejected before rendering.
+
+The source correction had already been committed on the feature branch as `15857c66965ccd5698c79650079cf934c14d2426`:
+- Build the requested face-index set when a partial bake is requested.
+- Restrict unsupported-projection checks to receiver faces in that scope.
+- Compare chart metadata coverage against the selected scope, not the entire map.
+- Preserve full-map validation when no face selection is supplied.
+
+SLOPGATE version bumped to **0.21.31** in commits:
+- `df99437506493cf7cad17f6c6fa55866969965e3` — `ADDON_VERSION`.
+- `486a04885577247c3e5e886e4e6966bacb0bf908` — Blender package `bl_info` version.
+
+Exact-head CI for `486a04885577247c3e5e886e4e6966bacb0bf908`:
+- Workflow run [46578730323](https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46578730323): success.
+- Python compilation passed.
+- 339 standalone tests passed.
+- Blender add-on package assembly passed; CI verified `dist/quake_surface_studio/__init__.py`.
+- Installer artifact: `Quake-Surface-Studio-v0.21.31-Blender-Install`, ID `15453733147`, size 369,243 bytes, SHA-256 `49a8fd73d7585990268b86b08598e869972870dd1aad2c5df2649df169b7f3cf`, expires 2027-03-01.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46578730323/artifacts/15453733147
+
+This fixes the demonstrated preflight scope error. CI does not execute Blender or validate the actual Eevee rendering path. Next runtime check: reinstall 0.21.31 and repeat the same one-chart selected-face bake in Blender 5.3. The prior 0.21.30 failure did not modify the production atlas.
