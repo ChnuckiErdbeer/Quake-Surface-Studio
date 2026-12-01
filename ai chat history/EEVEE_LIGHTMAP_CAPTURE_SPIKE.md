@@ -312,3 +312,14 @@ Interpretation:
 - If known diffuse Combined is black while the emission control remains visible, investigate the test light's direct illumination, Eevee shadow/light settings, normals and render collection before changing material handling.
 
 Do not start atlas integration until both the real-map Combined and AOV captures produce valid, nonzero data and sample coverage is understood. Preserve all missing-sample fail-closed behavior.
+
+
+## 2026-12-01 — controlled known-material Eevee diagnostic added
+
+Commit: `80765d6261fc83061ef1a7e4ecf63885a0b4ca35` on `feature/eevee-chart-lightmap-bake`.
+
+The actual-map probe now adds a controlled diagnostic after the existing emission visibility render and before the original Combined/AOV captures. In the disposable capture scene only, it hides the cloned map lights, assigns target chart polygons a known opaque Principled material (base colour 0.65 grey, roughness 1, metallic 0) with a white `QSS_TargetFace` Shader AOV, creates one known Sun light (energy 5.0, angle 0.5 degrees) aimed along the chart camera frame, and renders separate Combined and AOV OpenEXR files. It samples the control AOV at every expected chart luxel centre.
+
+The report now includes source target material slot name, `qss_texture_name`, `qss_surface_policy`, render/blend mode, node count and active Material Output Surface link; number of map lights; controlled Sun parameters; known diffuse Combined/AOV image statistics; and tagged sample count. Temporary material assignment is restored in a `finally` block; cloned map light visibility is restored; the test light is disabled before ordinary capture continues. The production atlas and original map materials/lights are not modified.
+
+This is diagnostic instrumentation only. It does not fix or integrate Eevee baking. No Blender runtime result or CI result is claimed until the corresponding workflow completes and the user runs the probe in Blender 5.3. Next action: inspect CI and ask the user to run the updated probe; interpret known diffuse Combined and AOV independently from the imported-material Combined/AOV outputs.
