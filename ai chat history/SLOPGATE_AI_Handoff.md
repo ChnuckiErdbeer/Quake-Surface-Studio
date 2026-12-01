@@ -1154,3 +1154,26 @@ Facts:
 - Repository-root README now identifies branch `feature/eevee-chart-lightmap-bake` and version 0.21.32.
 - Corrected the stale `eevee_lightmap_bake.py` module docstring in commit `74233640d8c0110ed63ecdb07d97cc8d9a170e58`.
 - Preserve the detailed 0.21.31 user test record above. Do not rewrite it as a 0.21.32 runtime test.
+
+
+## 2026-12-02 — SLOPGATE 0.21.33 receiver-coverage diagnostics
+
+### Engineering task
+
+The 0.21.31 user report found 17 missing receiver luxels in chart 1. The capture code classifies receiver positions using a boundary-inclusive 2D point-in-polygon test, then samples Eevee's rasterized receiver AOV at the mapped integer pixel. These are different coverage rules; positions near a polygon boundary may be geometry-valid but absent from the raster AOV. This is a hypothesis to test, not a confirmed root cause.
+
+### 0.21.33 diagnostic implementation
+
+- Added `lightmap_export.point_to_polygon_edge_distance_2d()` and three standalone regression tests for interior, boundary, exterior and degenerate-edge cases.
+- Refactored chart polygon projection into `_project_chart_receiver_polygons()`; the same projected geometry is reused by the geometry-valid mask and failure diagnostics.
+- The production Eevee capture now records every missing receiver sample's `(sx, sy)`, floating capture pixel coordinate, rounded pixel index, nearest receiver-polygon edge distance, receiver AOV RGB, Combined RGB and explicit failure reason.
+- On a coverage failure only, a second unlit emission visibility/AOV pass runs on the disposable capture scene. Its RGB and AOV values are sampled at the exact failed pixel centres.
+- The report is written to Blender Text datablock **QSS Eevee Bake Failure Diagnostics** and lists the diagnostic EXR paths.
+- Missing samples still cause the bake to cancel. No threshold was lowered, no sample was black-filled, and the production atlas is not modified. The additional diagnostic renders run only after a failed coverage check; successful bake behavior is unchanged.
+- The diagnostics should distinguish: visibility AOV tagged + normal receiver AOV missing (normal material/AOV path); both AOVs missing (geometry/raster/pixel-centre mismatch); AOVs tagged but Combined missing/non-finite (render-buffer/value issue).
+
+### Verification boundary
+
+- This is diagnostic instrumentation, not a fix for the 17 missing samples. Do not claim the coverage problem is solved until a Blender 5.3 run validates the same map/chart.
+- CI must verify compilation, all standalone tests, version synchronization and installer packaging at the exact source head.
+- Next user test: install 0.21.33, repeat the same E1M1/world-chart bake. If it fails, copy the complete **QSS Eevee Bake Failure Diagnostics** Text datablock. The report now contains the per-luxel evidence needed to select the next code change.
