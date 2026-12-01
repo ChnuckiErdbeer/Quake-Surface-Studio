@@ -389,7 +389,7 @@ def _render_target_emission_diagnostic(
     scene, capture_obj, chart, frame, compositor, render_layers, output,
     output_dir, chart_index, created_materials
 ):
-    """Render target polygons as emission to test camera/mesh visibility."""
+    """Render target polygons as emission and isolate camera-visible receiver coverage."""
     mesh = capture_obj.data
     original_indices = {
         index: int(mesh.polygons[index].material_index)
@@ -401,20 +401,33 @@ def _render_target_emission_diagnostic(
     try:
         for index in chart["polygon_indices"]:
             mesh.polygons[index].material_index = diagnostic_slot
-        path = os.path.join(
+
+        image_path = os.path.join(
             output_dir, f"chart_{chart_index:03d}_visibility.exr"
         )
-        return _render_pass(
+        image = _render_pass(
             scene, compositor, output, render_layers.outputs["Image"],
-            path, f"QSS Eevee Chart {chart_index:03d} Visibility Diagnostic",
-        ), path
+            image_path, f"QSS Eevee Chart {chart_index:03d} Visibility Diagnostic",
+        )
+
+        aov_socket = render_layers.outputs.get(AOV_NAME)
+        if aov_socket is None:
+            available = ", ".join(socket.name for socket in render_layers.outputs)
+            raise RuntimeError(
+                f"Visibility diagnostic has no {AOV_NAME!r} compositor output. "
+                f"Available sockets: {available}"
+            )
+        aov_path = os.path.join(
+            output_dir, f"chart_{chart_index:03d}_visibility_aov.exr"
+        )
+        visibility_aov = _render_pass(
+            scene, compositor, output, aov_socket, aov_path,
+            f"QSS Eevee Chart {chart_index:03d} Visibility AOV",
+        )
+        return image, image_path, visibility_aov, aov_path
     finally:
         for index, material_index in original_indices.items():
             mesh.polygons[index].material_index = material_index
-
-
-
-
 
 
 def _point_in_polygon_2d(point_x, point_y, polygon, epsilon=1e-5):
@@ -2111,12 +2124,20 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
             # First render the target polygons with unlit emission. This
             # determines whether the mesh reaches the camera independently
             # of its imported material network and scene lighting.
-            visibility_image, visibility_path = _render_target_emission_diagnostic(
+            (
+                visibility_image,
+                visibility_path,
+                visibility_aov,
+                visibility_aov_path,
+            ) = _render_target_emission_diagnostic(
                 scene, capture_obj, chart, frame, compositor, render_layers,
                 output, output_dir, chart_index, state["materials"]
             )
-            loaded_images.append(visibility_image)
+            loaded_images.extend((visibility_image, visibility_aov))
             visibility_stats = _image_statistics(visibility_image)
+            visibility_tagged_stats = _tagged_luxel_rgb_statistics(
+                visibility_image, visibility_aov, frame, chart
+            )
 
             # A clean target shader plus a known Sun distinguishes imported
             # material/light setup from AOV/compositor and geometry visibility.
@@ -2310,6 +2331,11 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Target source-slot -> temporary AOV slot mapping: {material_slot_audit.get('target_variant_by_source_slot', {})}",
                 f"  Target face counts by original source slot: {material_slot_audit.get('target_face_counts', {})}",
                 f"  All mesh face counts by original source slot: {material_slot_audit.get('face_counts', {})}",
+                f"  Target-emission visibility AOV tagged centres: {visibility_tagged_stats['tagged_samples']}/{expected}",
+                f"  Projected geometry-valid centres missed by emission visibility AOV: {max(0, len(geometry_valid_samples) - visibility_tagged_stats['tagged_samples'])}",
+                f"  Normal capture AOV tagged centres: {tagged}/{expected}",
+                f"  Visibility-vs-normal AOV centre difference: {visibility_tagged_stats['tagged_samples'] - tagged}",
+                f"  Visibility AOV EXR: {visibility_aov_path}",
                 f"  Visibility diagnostic RGB min/mean/max: {visibility_stats['min_rgb']:.6g} / {visibility_stats['mean_rgb']:.6g} / {visibility_stats['max_rgb']:.6g}",
                 f"  Visibility diagnostic EXR: {visibility_path}",
                 f"  Sample centres tagged: {tagged}/{expected}",
