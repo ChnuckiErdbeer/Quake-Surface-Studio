@@ -425,3 +425,13 @@ Commit 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd on feature/eevee-chart-lightmap-
 - All modifications are to disposable material copies in the capture scene. Original material graphs, imported map, scene state and production atlas remain unchanged.
 
 CI for this commit is pending at time of note; no Blender 5.3 runtime verification yet. After CI artifact is available, rerun the same manual E1M1 probe. Compare per-slot albedo output, live/diffuse known-Sun output, and ordinary restored-light capture as three separate measurements.
+
+### Corrective build verification
+
+- Commit: 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd; add-on 0.21.28.
+- Push CI run 46557692986: success, including Python compile, standalone tests, version read, package assembly and upload.
+- PR CI run 46557701591: success.
+- Artifact ID 15443998124; 360,720 bytes; sha256:606e372ba250e6b50a8ff450583d1cfab30d905083d3ca00b8b29641cecb6093.
+- Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46557692986/artifacts/15443998124
+- Package root verified by CI as dist/quake_surface_studio/__init__.py.
+- Runtime verification: not run by assistant; Blender 5.3 manual probe is still required.
