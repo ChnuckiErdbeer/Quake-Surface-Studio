@@ -1169,15 +1169,35 @@ def _render_known_diffuse_diagnostic(
             f"QSS Eevee Chart {chart_index:03d} Known Diffuse AOV",
         )
         images.extend((combined, mask))
+        tagged_stats = _tagged_luxel_rgb_statistics(
+            combined, mask, frame, chart
+        )
 
-        tagged = 0
-        for sy in range(int(chart["height"])):
-            for sx in range(int(chart["width"])):
-                pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
-                rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
-                if rgb is not None and all(math.isfinite(value) for value in rgb):
-                    if rgb[0] >= 0.5:
-                        tagged += 1
+        shadowless_path = None
+        shadowless_image = None
+        shadowless_full_stats = None
+        shadowless_tagged_stats = None
+        shadow_control_supported = hasattr(test_light_data, "use_shadow")
+        if shadow_control_supported:
+            original_shadow_state = bool(test_light_data.use_shadow)
+            try:
+                test_light_data.use_shadow = False
+                shadowless_path = os.path.join(
+                    output_dir,
+                    f"chart_{chart_index:03d}_control_diffuse_no_shadows.exr",
+                )
+                shadowless_image = _render_pass(
+                    scene, compositor, output, render_layers.outputs["Image"],
+                    shadowless_path,
+                    f"QSS Eevee Chart {chart_index:03d} Known Diffuse No Shadows",
+                )
+                images.append(shadowless_image)
+                shadowless_full_stats = _image_statistics(shadowless_image)
+                shadowless_tagged_stats = _tagged_luxel_rgb_statistics(
+                    shadowless_image, mask, frame, chart
+                )
+            finally:
+                test_light_data.use_shadow = original_shadow_state
 
         return {
             "images": images,
@@ -1185,12 +1205,18 @@ def _render_known_diffuse_diagnostic(
             "aov_path": aov_path,
             "combined_stats": _image_statistics(combined),
             "aov_stats": _image_statistics(mask),
-            "tagged_samples": tagged,
+            "tagged_samples": tagged_stats["tagged_samples"],
+            "tagged_stats": tagged_stats,
+            "shadow_control_supported": shadow_control_supported,
+            "shadowless_path": shadowless_path,
+            "shadowless_full_stats": shadowless_full_stats,
+            "shadowless_tagged_stats": shadowless_tagged_stats,
             "test_light_type": test_light_data.type,
             "test_light_energy": float(test_light_data.energy),
             "test_light_angle_degrees": math.degrees(
                 float(getattr(test_light_data, "angle", 0.0))
             ),
+            "test_light_shadows_enabled_for_primary": True,
             "disabled_map_lights": len(original_light_visibility),
         }
     finally:
@@ -1328,21 +1354,17 @@ def _render_original_material_under_test_sun(
         )
         images.extend((combined, mask))
 
-        tagged = 0
-        for sy in range(int(chart["height"])):
-            for sx in range(int(chart["width"])):
-                pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
-                rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
-                if rgb is not None and all(math.isfinite(value) for value in rgb):
-                    if rgb[0] >= 0.5:
-                        tagged += 1
+        tagged_stats = _tagged_luxel_rgb_statistics(
+            combined, mask, frame, chart
+        )
         return {
             "images": images,
             "combined_path": combined_path,
             "aov_path": aov_path,
             "combined_stats": _image_statistics(combined),
             "aov_stats": _image_statistics(mask),
-            "tagged_samples": tagged,
+            "tagged_samples": tagged_stats["tagged_samples"],
+            "tagged_stats": tagged_stats,
             "source_slots": source_slots,
             "material_info_by_slot": material_info_by_slot,
             "test_light_energy": float(test_light_data.energy),
@@ -1761,6 +1783,45 @@ def _sample_image_rgb(image, x, y):
     return tuple(float(pixels[offset + channel]) for channel in range(3))
 
 
+def _tagged_luxel_rgb_statistics(image, mask, frame, chart):
+    """Measure RGB/luminance only at chart luxels tagged by the target AOV."""
+    rgb_values = []
+    luminances = []
+    nonfinite = 0
+    out_of_bounds = 0
+    for sy in range(int(chart["height"])):
+        for sx in range(int(chart["width"])):
+            pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+            mask_rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
+            sample_rgb = _sample_image_rgb(image, pixel_x, pixel_y)
+            if mask_rgb is None or sample_rgb is None:
+                out_of_bounds += 1
+                continue
+            if not all(math.isfinite(value) for value in (*mask_rgb, *sample_rgb)):
+                nonfinite += 1
+                continue
+            if mask_rgb[0] < 0.5:
+                continue
+            rgb_values.extend(sample_rgb)
+            luminances.append(
+                0.2126 * sample_rgb[0]
+                + 0.7152 * sample_rgb[1]
+                + 0.0722 * sample_rgb[2]
+            )
+
+    return {
+        "tagged_samples": len(luminances),
+        "nonfinite_samples": nonfinite,
+        "out_of_bounds_samples": out_of_bounds,
+        "min_rgb": min(rgb_values) if rgb_values else 0.0,
+        "mean_rgb": sum(rgb_values) / len(rgb_values) if rgb_values else 0.0,
+        "max_rgb": max(rgb_values) if rgb_values else 0.0,
+        "min_luminance": min(luminances) if luminances else 0.0,
+        "mean_luminance": sum(luminances) / len(luminances) if luminances else 0.0,
+        "max_luminance": max(luminances) if luminances else 0.0,
+    }
+
+
 def _image_statistics(image):
     channels = int(image.channels)
     width, height = int(image.size[0]), int(image.size[1])
@@ -2052,6 +2113,7 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 ],
                 f"  Receiver polygon coverage: {len(geometry_valid_samples)}/{int(chart['width']) * int(chart['height'])} chart grid centres lie inside target polygons",
                 f"  Empty chart rectangle positions: {int(chart['width']) * int(chart['height']) - len(geometry_valid_samples)}",
+                f"  Projected geometry-valid centres not tagged by full-scene AOV: {max(0, len(geometry_valid_samples) - tagged)}",
                 "  Original target material slots:",
                 *[
                     f"    slot {item['slot']}: name={item['name']!r}; texture={item['texture']!r}; policy={item['policy']}; render={item['render_method']}; nodes={item['node_count']}; Surface={item['surface']}"
@@ -2070,6 +2132,18 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Known diffuse AOV RGB min/mean/max: {known_diffuse['aov_stats']['min_rgb']:.6g} / {known_diffuse['aov_stats']['mean_rgb']:.6g} / {known_diffuse['aov_stats']['max_rgb']:.6g}",
                 f"  Known diffuse target luxel centres tagged: {known_diffuse['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
                 f"  Known diffuse tagged / geometry-valid centres: {known_diffuse['tagged_samples']}/{len(geometry_valid_samples)}",
+                f"  Known diffuse tagged-centre RGB min/mean/max: {known_diffuse['tagged_stats']['min_rgb']:.6g} / {known_diffuse['tagged_stats']['mean_rgb']:.6g} / {known_diffuse['tagged_stats']['max_rgb']:.6g}",
+                f"  Known diffuse tagged-centre luminance min/mean/max: {known_diffuse['tagged_stats']['min_luminance']:.6g} / {known_diffuse['tagged_stats']['mean_luminance']:.6g} / {known_diffuse['tagged_stats']['max_luminance']:.6g}",
+                f"  Known diffuse shadow toggle supported: {known_diffuse['shadow_control_supported']}; primary Sun shadows enabled=True",
+                *(
+                    [
+                        f"  Known diffuse no-shadow Combined RGB min/mean/max: {known_diffuse['shadowless_full_stats']['min_rgb']:.6g} / {known_diffuse['shadowless_full_stats']['mean_rgb']:.6g} / {known_diffuse['shadowless_full_stats']['max_rgb']:.6g}",
+                        f"  Known diffuse no-shadow tagged-centre luminance min/mean/max: {known_diffuse['shadowless_tagged_stats']['min_luminance']:.6g} / {known_diffuse['shadowless_tagged_stats']['mean_luminance']:.6g} / {known_diffuse['shadowless_tagged_stats']['max_luminance']:.6g}",
+                        f"  Known diffuse no-shadow Combined EXR: {known_diffuse['shadowless_path']}",
+                    ]
+                    if known_diffuse['shadow_control_supported']
+                    else ["  Known diffuse no-shadow control unavailable: Light.use_shadow is not exposed."]
+                ),
                 f"  Known diffuse Combined EXR: {known_diffuse['combined_path']}",
                 f"  Known diffuse AOV EXR: {known_diffuse['aov_path']}",
                 f"  Imported materials under known Sun (forced live/diffuse state): source slots={imported_material_control['source_slots']}; test light energy={imported_material_control['test_light_energy']:.3f}; map lights disabled={imported_material_control['disabled_map_lights']}",
@@ -2080,6 +2154,8 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Imported-material test Sun Combined RGB min/mean/max: {imported_material_control['combined_stats']['min_rgb']:.6g} / {imported_material_control['combined_stats']['mean_rgb']:.6g} / {imported_material_control['combined_stats']['max_rgb']:.6g}",
                 f"  Imported-material test Sun AOV RGB min/mean/max: {imported_material_control['aov_stats']['min_rgb']:.6g} / {imported_material_control['aov_stats']['mean_rgb']:.6g} / {imported_material_control['aov_stats']['max_rgb']:.6g}",
                 f"  Imported-material test Sun tagged centres: {imported_material_control['tagged_samples']}/{int(chart['width']) * int(chart['height'])}",
+                f"  Imported-material tagged-centre RGB min/mean/max: {imported_material_control['tagged_stats']['min_rgb']:.6g} / {imported_material_control['tagged_stats']['mean_rgb']:.6g} / {imported_material_control['tagged_stats']['max_rgb']:.6g}",
+                f"  Imported-material tagged-centre luminance min/mean/max: {imported_material_control['tagged_stats']['min_luminance']:.6g} / {imported_material_control['tagged_stats']['mean_luminance']:.6g} / {imported_material_control['tagged_stats']['max_luminance']:.6g}",
                 f"  Imported-material test Sun Combined EXR: {imported_material_control['combined_path']}",
                 f"  Imported-material test Sun AOV EXR: {imported_material_control['aov_path']}",
                 f"  Unlit Base Color captures (per source slot; source Alpha ignored; material forced OPAQUE):",
@@ -2126,8 +2202,8 @@ def run_chart_capture_probe(context, obj, *, max_charts=1, sample_spacing=16.0, 
                 f"  Non-finite sample values: {nonfinite}",
                 f"  Combined RGB min/mean/max: {combined_stats['min_rgb']:.6g} / {combined_stats['mean_rgb']:.6g} / {combined_stats['max_rgb']:.6g}",
                 f"  AOV RGB min/mean/max: {mask_stats['min_rgb']:.6g} / {mask_stats['mean_rgb']:.6g} / {mask_stats['max_rgb']:.6g}",
-                f"  Tagged-sample luminance mean: {sum(combined_luminances) / max(1, len(combined_luminances)):.6g}",
-                f"  Capture time (two renders): {elapsed:.4f} seconds",
+                f"  Tagged-sample luminance min/mean/max: {min(combined_luminances) if combined_luminances else 0.0:.6g} / {sum(combined_luminances) / max(1, len(combined_luminances)):.6g} / {max(combined_luminances) if combined_luminances else 0.0:.6g}",
+                f"  Chart diagnostic time (all passes): {elapsed:.4f} seconds",
                 f"  Combined EXR: {combined_path}",
                 f"  AOV EXR: {mask_path}",
                 "",
