@@ -403,3 +403,25 @@ The new capture hides the cloned imported lights while rendering the unlit mater
 ### Next test and reading the result
 
 Run the existing `tests/manual_eevee_chart_capture_probe.py` on E1M1; it now invokes the expanded diagnostics automatically. Compare each slot's **tagged RGB** statistics and EXR against the earlier known-grey baseline. The albedo output ignores source alpha intentionally; therefore it does not validate cutout/transparent coverage. Check the reported original Alpha links and material render method separately. If albedo is dark, investigate image pixel data and colour-space conversion; if albedo looks healthy but direct-light Combined remains dark, inspect Principled lighting inputs/material setup. The ordinary restored-light AOV remains a separate issue and must not be conflated with albedo. Keep all invalid or missing luxels fail-closed and do not write to the production atlas.
+
+## 2026-12-01 — Corrected albedo source and live-material test
+
+### User report and corrected interpretation
+
+Blender 5.3.0 E1M1 report for slots 7, 21 and 48 showed Principled Base Color unlinked, default (0,0,0,1), and image nodes with packed Quake textures. Sampled texture RGB means were 0.170792 (tech04_1), 0.238337 (tech07_2) and 0.0992953 (twall5_3). Previous unlit Base Color output was zero for all slots.
+
+This result was initially misinterpreted. Source inspection of addon.py shows it is the intentional Original/Baked preview graph: _install_lightmap_nodes() locates the base texture and lightmap images, multiplies them, routes the product to Principled Emission, and explicitly sets Principled Base Color black so Blender scene lighting cannot relight a baked Quake lightmap. Therefore the prior probe measured the wrong socket. The black albedo result is a diagnostic bug, not proof of black source textures or broken source materials. Withdraw that earlier conclusion.
+
+The same report: 892/2301 chart centres geometrically inside projected target polygons; known-grey AOV tags 798/892 (89.5%) of those estimated valid centres. Remaining 94 require separate raster/edge/occlusion accounting. Ordinary restored-light capture remains Combined/AOV all zero and unresolved.
+
+### Corrective diagnostic implementation
+
+Commit 3772ca2dc3e0ef10d1f47e94b9e914680e40b2cd on feature/eevee-chart-lightmap-bake:
+- Source texture lookup now prefers image-node custom role qss_role=base_texture, with fallbacks excluding lightmap and matching QSS_TEX_ image names.
+- Per-slot unlit albedo copy routes the actual base texture Image Texture Color output directly to Emission, bypassing the baked-lightmap multiply and Principled Base Color. It continues to ignore alpha intentionally for this colour-only pass.
+- Material report now includes each image node's QSS role and destinations of its Color output, clarifying which shader input the texture actually drives.
+- Controlled known-Sun imported-material test now uses a temporary live/diffuse copy: base texture connected to Principled Base Color, baked Emission path disconnected/zeroed. This tests the intended real-time shader state rather than the baked preview state.
+- Reports current object qss_preview_mode.
+- All modifications are to disposable material copies in the capture scene. Original material graphs, imported map, scene state and production atlas remain unchanged.
+
+CI for this commit is pending at time of note; no Blender 5.3 runtime verification yet. After CI artifact is available, rerun the same manual E1M1 probe. Compare per-slot albedo output, live/diffuse known-Sun output, and ordinary restored-light capture as three separate measurements.
