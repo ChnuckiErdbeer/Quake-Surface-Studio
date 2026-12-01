@@ -460,8 +460,8 @@ def _point_in_polygon_2d(point_x, point_y, polygon, epsilon=1e-5):
     return inside
 
 
-def _chart_geometry_valid_sample_mask(capture_obj, chart, frame):
-    """Identify chart-grid centres lying on at least one target receiver polygon."""
+def _project_chart_receiver_polygons(capture_obj, chart, frame):
+    """Project chart receiver polygons into the exact capture pixel coordinate system."""
     mesh = capture_obj.data
     world_matrix = capture_obj.matrix_world
     camera_inverse = frame["camera_matrix"].inverted_safe()
@@ -482,7 +482,13 @@ def _chart_geometry_valid_sample_mask(capture_obj, chart, frame):
             ))
         if len(projected) >= 3:
             projected_polygons.append(projected)
+    return projected_polygons
 
+
+def _chart_geometry_valid_sample_mask(capture_obj, chart, frame, projected_polygons=None):
+    """Identify chart-grid centres lying on at least one target receiver polygon."""
+    if projected_polygons is None:
+        projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
     valid = set()
     for sy in range(int(chart["height"])):
         for sx in range(int(chart["width"])):
@@ -1906,6 +1912,82 @@ def _sample_image_rgb(image, x, y):
     return tuple(float(pixels[offset + channel]) for channel in range(3))
 
 
+
+
+def _format_rgb_diagnostic(rgb):
+    if rgb is None:
+        return "OUT_OF_BOUNDS"
+    return "(" + ", ".join(
+        "non-finite" if not math.isfinite(float(value)) else f"{float(value):.7g}"
+        for value in rgb
+    ) + ")"
+
+
+def _write_receiver_capture_failure_report(
+    obj, chart, chart_index, frame, missing_details, *,
+    expected_samples, captured_samples, combined, mask, output_dir,
+    visibility_image=None, visibility_aov=None, visibility_error=None,
+):
+    """Persist per-luxel diagnostics for a failed Eevee chart without touching the atlas."""
+    layout = frame["layout"]
+    report_lines = [
+        "SLOPGATE Eevee Bake Receiver-Coverage Failure",
+        f"Blender: {bpy.app.version_string}",
+        "Production atlas: NOT MODIFIED",
+        f"Source BSP: {str(obj.get('qss_source_path', '') or '<unknown>')}",
+        f"Chart: {chart_index}; model={chart.get('model_id')}; faces={chart.get('face_ids', [])}",
+        f"Chart grid: {chart.get('width')} x {chart.get('height')}",
+        f"Capture raster: {int(combined.size[0])} x {int(combined.size[1])}",
+        f"Layout: guard={layout.get('guard_pixels')}; spacing={layout.get('sample_spacing')}; "
+        f"pixel_size={frame.get('pixel_size')}; ortho={frame.get('orthographic_width')} x "
+        f"{frame.get('orthographic_height')}",
+        f"Receiver samples: captured={captured_samples}; expected={expected_samples}; "
+        f"missing={len(missing_details)}",
+        f"Combined EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_bake.exr')}",
+        f"Receiver AOV EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_mask.exr')}",
+    ]
+    if visibility_image is not None:
+        report_lines.append(
+            f"Visibility EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_failure_visibility.exr')}"
+        )
+    if visibility_aov is not None:
+        report_lines.append(
+            f"Visibility AOV EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_failure_visibility_aov.exr')}"
+        )
+    if visibility_error:
+        report_lines.append(f"Visibility diagnostic failed: {visibility_error}")
+    report_lines.extend(("", "Failed receiver luxels (all entries below were geometry-valid):"))
+    for item in missing_details:
+        pixel = item["pixel"]
+        report_lines.append(
+            f"  chart=({item['sx']},{item['sy']}) pixel=({pixel[0]:.4f},{pixel[1]:.4f}) "
+            f"nearest=({item['pixel_index'][0]},{item['pixel_index'][1]}) "
+            f"edge_distance_px={item['edge_distance_px']:.6g} reason={','.join(item['reasons'])}"
+        )
+        report_lines.append(
+            f"    receiver_AOV={_format_rgb_diagnostic(item['mask_rgb'])}; "
+            f"Combined={_format_rgb_diagnostic(item['combined_rgb'])}; "
+            f"visibility_AOV={_format_rgb_diagnostic(item.get('visibility_aov_rgb'))}; "
+            f"visibility={_format_rgb_diagnostic(item.get('visibility_rgb'))}"
+        )
+    report_lines.extend((
+        "",
+        "Interpretation guide:",
+        "- visibility_AOV tagged, receiver_AOV missing: investigate the normal material/AOV path.",
+        "- visibility_AOV and receiver_AOV both missing: inspect geometry/raster edge coverage and pixel-centre mapping.",
+        "- both AOVs tagged but Combined unavailable/non-finite: inspect render output sampling and non-finite colour handling.",
+        "The report is diagnostic only. Missing receiver luxels are still rejected; no samples are fabricated.",
+    ))
+    name = "QSS Eevee Bake Failure Diagnostics"
+    text = bpy.data.texts.get(name)
+    if text is None:
+        text = bpy.data.texts.new(name)
+    else:
+        text.clear()
+    text.write("\n".join(report_lines) + "\n")
+    return name
+
+
 def _tagged_luxel_rgb_statistics(image, mask, frame, chart):
     """Measure RGB/luminance only at chart luxels tagged by the target AOV."""
     rgb_values = []
@@ -2247,24 +2329,54 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
             )
             images.extend((combined, mask))
 
-            valid_samples = _chart_geometry_valid_sample_mask(capture_obj, chart, frame)
+            projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
+            valid_samples = _chart_geometry_valid_sample_mask(
+                capture_obj, chart, frame, projected_polygons=projected_polygons
+            )
             expected += len(valid_samples)
             missing_samples = []
+            missing_details = []
             for sy in range(int(chart["height"])):
                 for sx in range(int(chart["width"])):
                     if (sx, sy) not in valid_samples:
                         continue
                     pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                    pixel_index = (int(round(pixel_x)), int(round(pixel_y)))
                     mask_rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
                     rgb = _sample_image_rgb(combined, pixel_x, pixel_y)
-                    if mask_rgb is None or rgb is None or mask_rgb[0] < 0.5:
+                    reasons = []
+                    if mask_rgb is None:
+                        reasons.append("receiver_AOV_out_of_bounds")
+                    elif not all(math.isfinite(value) for value in mask_rgb):
+                        reasons.append("receiver_AOV_non_finite")
+                    elif mask_rgb[0] < 0.5:
+                        reasons.append("receiver_AOV_below_0.5")
+                    if rgb is None:
+                        reasons.append("Combined_out_of_bounds")
+                    elif not all(math.isfinite(value) for value in rgb):
+                        reasons.append("Combined_non_finite")
+                    if reasons:
                         missing_samples.append((sx, sy))
-                        continue
-                    if not all(math.isfinite(value) for value in rgb):
-                        raise RuntimeError(
-                            f"Eevee returned a non-finite luxel at chart {chart_index}, "
-                            f"sample ({sx}, {sy})."
+                        edge_distance = min(
+                            (
+                                lightmap_export.point_to_polygon_edge_distance_2d(
+                                    (pixel_x, pixel_y), polygon
+                                )
+                                for polygon in projected_polygons
+                            ),
+                            default=float("inf"),
                         )
+                        missing_details.append({
+                            "sx": sx,
+                            "sy": sy,
+                            "pixel": (pixel_x, pixel_y),
+                            "pixel_index": pixel_index,
+                            "mask_rgb": mask_rgb,
+                            "combined_rgb": rgb,
+                            "edge_distance_px": edge_distance,
+                            "reasons": reasons,
+                        })
+                        continue
                     # atlas_x/y and gutter are base-atlas pixels; the
                     # per-luxel block is independently scaled by the working
                     # resolution and imported lightmap pixel density.
@@ -2285,10 +2397,43 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                             atlas[offset + 3] = 1.0
                     captured += 1
             if missing_samples:
+                visibility_image = None
+                visibility_aov = None
+                visibility_error = None
+                try:
+                    (
+                        visibility_image, _visibility_path,
+                        visibility_aov, _visibility_aov_path,
+                    ) = _render_target_emission_diagnostic(
+                        scene, capture_obj, chart, frame, compositor, render_layers,
+                        output, output_dir, chart_index, state["materials"],
+                    )
+                    images.extend((visibility_image, visibility_aov))
+                    for item in missing_details:
+                        pixel_x, pixel_y = item["pixel"]
+                        item["visibility_rgb"] = _sample_image_rgb(
+                            visibility_image, pixel_x, pixel_y
+                        )
+                        item["visibility_aov_rgb"] = _sample_image_rgb(
+                            visibility_aov, pixel_x, pixel_y
+                        )
+                except Exception as diagnostic_exc:
+                    visibility_error = f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
+
+                report_name = _write_receiver_capture_failure_report(
+                    obj, chart, chart_index, frame, missing_details,
+                    expected_samples=len(valid_samples),
+                    captured_samples=len(valid_samples) - len(missing_samples),
+                    combined=combined, mask=mask, output_dir=output_dir,
+                    visibility_image=visibility_image,
+                    visibility_aov=visibility_aov,
+                    visibility_error=visibility_error,
+                )
                 preview = ", ".join(str(item) for item in missing_samples[:8])
                 raise RuntimeError(
                     f"Eevee could not capture {len(missing_samples)} receiver luxels in chart "
-                    f"{chart_index} (first: {preview}). The production atlas was not modified."
+                    f"{chart_index} (first: {preview}). The production atlas was not modified. "
+                    f"Details: Blender Text '{report_name}'."
                 )
         finally:
             for image_data in images:
