@@ -904,3 +904,23 @@ Commit `2e184560fc27a6eacc3559f8fb699746c3270d8e` fixes the ordering: snapshot e
 - Installer: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46561404375/artifacts/15445782429
 - Package layout root is `quake_surface_studio/__init__.py`.
 - No Blender runtime validation by assistant. Next action: install this build and rerun the manual E1M1 probe. The decisive new lines are the target source-slot → temporary AOV-slot mapping and target face counts by original source slot.
+
+
+## 2026-12-01 — E1M1 slot-remap fix confirmed; shadow diagnostics next
+
+User ran the material-slot remap build on Blender 5.3.0, map `e1m1.bsp_QSS.001`, preview mode `source`. The report confirms:
+- Target chart still contains 21 faces and 2,301 rectangular chart positions; projected geometry coverage remains 892 centres, with 1,409 empty rectangle positions.
+- Original target source material slots are 7, 21 and 48. Their base texture Color outputs feed `Mix (Legacy).Color1`; lightmap Color outputs feed `Color2`.
+- Slot remapping is now correct: target polygon material indices are `[15, 43, 97]`, mapping source slots 7→15, 21→43, 48→97. Target face counts are 16, 2 and 3 respectively (21 total).
+- Known diffuse AOV tags 798 centres; temporary live/diffuse imported material AOV also tags 798. The ordinary full-scene AOV now tags 798 instead of zero. Ordinary Combined is nonzero (RGB mean 0.00282889, max 0.0241241); AOV mean/max 0.297924/1. This confirms the material-slot remap bug was a real cause of the previously black ordinary capture.
+- Known diffuse and imported live-material test Sun outputs are now similar in whole-image brightness: Combined mean 0.00236574 vs 0.00233743, max 0.0241241 for both. The earlier claim of a ~626× imported-material darkness is superseded; it was measured before the slot remap fix and is not a valid post-fix material comparison.
+- Per-slot unlit base-texture captures: slot 7 tagged 306, mean RGB 0.024968; slot 21 tagged 0, mean 0; slot 48 tagged 430, mean 0.0109611. Slot 21's zero tagged centres is a raster/visibility/sample result, not proof the packed image is black.
+- Known diffuse full-image mean is 0.00236574 in this run, much lower than the earlier pre-slot-fix run's 0.308309. Because the fixed slot mapping now restores the actual map's non-target material variants as occluders, shadowing/occlusion is a leading hypothesis, not a proven explanation. Whole-image averages include large empty/black regions and are not suitable as a luxel brightness metric.
+- The report confirms 254 map objects cloned; 252 imported lights (224 POINT, 28 SPOT; 20 SPOT energy zero); capture remains disposable; production atlas NOT MODIFIED.
+
+Code commit `a2c1e9635cf9bffb6b10424b7ad2eba74cc67d73` adds:
+- Per-tagged-luxel RGB and luminance min/mean/max for known diffuse and imported live-material controls, using the AOV mask rather than the whole image.
+- A known-grey control rerender with the test Sun's `use_shadow=False`, preserving geometry/material/AOV and restoring the original Sun shadow flag in `finally`.
+- Reported shadowless output and a geometry-valid-but-untagged count; the main capture timing label now correctly describes all diagnostic passes.
+
+Push CI run `46563878476` was in progress when this handoff note was written. Do not distribute an installer or claim CI success until the workflow finishes and the artifact/package layout is verified. Blender runtime validation for commit a2c1e963 has not yet been performed. Next user test: rerun E1M1 and compare shadow-on versus shadow-off **tagged-centre luminance**, not whole-image mean. If shadowless brightness rises sharply, scene geometry occlusion/shadowing is responsible; if not, inspect Sun orientation/energy, normals and Eevee light settings. Keep atlas writes disabled and fail closed on missing samples.
