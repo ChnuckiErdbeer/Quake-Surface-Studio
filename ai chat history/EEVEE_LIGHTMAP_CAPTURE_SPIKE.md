@@ -275,3 +275,40 @@ The user clarified the intended renderer architecture:
 
 ### Follow-up fix — camera frame offset (2026-12-01)
 The first actual-map probe stopped before rendering with `KeyError: 'camera_offset'`: the camera setup expected an offset field that the transformed chart-frame dictionary did not return. Fixed by adding the computed world-space offset to the frame. Also removed a duplicate `pixel_size` key in that return dictionary. This failure was an adapter data-contract error, not a Blender render/AOV result. Awaiting CI and a repeat Blender 5.3 actual-map probe.
+
+
+## 2026-12-01 — actual-map visibility diagnostic result (E1M1)
+
+### User runtime result — Blender 5.3.0
+
+The latest `manual_eevee_chart_capture_probe.py` run on `e1m1.bsp_QSS` reported:
+
+- 254 map objects cloned; 2,703 world charts available; largest chart captured (21 faces, 2,301 luxels; capture raster 63×43).
+- Source and capture BSP objects were neither render-hidden nor viewport-hidden.
+- Capture scene/view layer each contained 255 objects, including one mesh and 252 render-enabled lights.
+- All 103 target polygon vertices were in front of the camera and inside the frame; projected bounds were approximately (2,2)–(60,40), and face normal alignment was 0.999999997.
+- Visibility/emission diagnostic RGB min/mean/max: 0 / 0.109237 / 1. This proves the target geometry is visible to the capture camera and can produce an Eevee surface render when its material is replaced with an unlit emission shader.
+- Normal Combined RGB and AOV RGB min/mean/max were both 0 / 0 / 0; receiver-tagged sample centres remained 0/2301.
+- Production atlas was not modified; outputs were disposable 32-bit OpenEXR files.
+
+### Interpretation
+
+The visibility diagnostic materially narrows the failure. Camera placement, target geometry visibility and basic rendering are demonstrated. The ordinary material/AOV capture path remains broken. Do not describe this as proof that lights are absent or that source materials alone are at fault: the all-black Combined pass could result from the source material surface graph, imported transparency/surface policy, Eevee light setup/energy, or some combination. The all-black AOV pass separately means the copied source-material AOV instrumentation is not producing the expected target mask on this real BSP mesh, despite the synthetic Stage 1 AOV test passing.
+
+### Source inspection at branch head
+
+- `eevee_lightmap_bake._render_target_emission_diagnostic()` temporarily assigns a self-lit emission material to target polygons; that diagnostic rendered non-black pixels.
+- `_make_aov_material()` copies each source material and adds a `ShaderNodeOutputAOV`, but intentionally leaves its original Surface shader graph unchanged. The capture probe therefore has not yet isolated whether the failure lies in the imported Surface shader graph, lighting, or AOV evaluation for these material variants.
+- The user report lists target polygon material index `[1]`, but does not include that slot's material name, `qss_surface_policy`, node output link, alpha/render method, or texture state. Those are needed before selecting a fix.
+- No production atlas write, bake-operator integration, Cycles change, or CPU solver removal has occurred.
+
+### Next diagnostic — no production change yet
+
+Add a controlled diagnostic render on the same duplicated capture scene and same target polygons using a known opaque diffuse Principled material, with a known test light whose type, energy and render visibility are explicitly reported. Keep the existing emission diagnostic as the camera/geometry control. Instrument the known material with the same Color AOV and capture Combined + AOV. Also report the original target material slot name, Quake texture name, `qss_surface_policy`, render method/blend mode, active material output shader type/link, and target light energy/type ranges.
+
+Interpretation:
+- If known diffuse Combined is lit and its AOV is valid, chart geometry and Eevee AOV work; the fault is in imported source materials / copied material variants or imported light configuration.
+- If known diffuse Combined is lit but its AOV is black, isolate AOV setup/pass routing for the actual capture view layer.
+- If known diffuse Combined is black while the emission control remains visible, investigate the test light's direct illumination, Eevee shadow/light settings, normals and render collection before changing material handling.
+
+Do not start atlas integration until both the real-map Combined and AOV captures produce valid, nonzero data and sample coverage is understood. Preserve all missing-sample fail-closed behavior.
