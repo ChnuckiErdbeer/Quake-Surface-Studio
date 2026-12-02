@@ -1336,3 +1336,43 @@ Both samples are at opposite top corners of the chart, with projected edge dista
 - Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46804475426/artifacts/15567819364
 - Downloaded ZIP integrity verified: 59 entries, no corrupt member, and the package root contains quake_surface_studio/__init__.py with manifest version 0.21.36.
 - The artifact was assembled from the exact code-build source commit above. The later handoff-only commit does not change packaged add-on code.
+
+## 2026-12-02 — Eevee full-map bake performance investigation
+
+### User report
+
+The user reports that a full E1M1 Eevee bake on the 0.21.36 line has run for more than 30 minutes, while the Cycles bake of the same map finishes in approximately 3 minutes 30 seconds. The Eevee bake is/was still running when reported; its final runtime, chart count and completion status are not yet known. Do not compare this as an apples-to-apples renderer benchmark until both bake scopes/settings are confirmed, but the ratio is large enough to investigate as a usability regression.
+
+### Source inspection — confirmed repeated work
+
+In `eevee_lightmap_bake.bake_world_charts()`, the backend iterates all collected world charts. For every chart it currently:
+
+1. Creates a fresh Blender scene with `_clone_map_to_capture_scene()`.
+2. Copies every active map object and object data, duplicates materials, instruments the entire BSP mesh with target/non-target AOV variants, and builds a BMesh shadow proxy by deleting faces not retained by the per-chart shadow policy.
+3. Configures a small orthographic capture scene and camera.
+4. Calls `_render_pass()` twice: once for Combined RGB and once for the receiver AOV. Each call separately invokes `bpy.ops.render.render(write_still=True)`, writes an OpenEXR file, then reloads it into Blender with `bpy.data.images.load()`.
+5. Samples image pixels in Python using repeated individual `image.pixels[offset + channel]` property reads.
+6. Removes both loaded images and destroys the temporary scene and copied datablocks before moving to the next chart.
+
+This is directly confirmed by source inspection at the current active branch head; it is not a measured profile. The capture resolution is intentionally small per chart, so repeated per-chart scene cloning, BMesh construction, render invocation, EXR disk I/O/reload and Python pixel access are likely significant contributors. Exact proportions remain unknown without timing instrumentation.
+
+### Engineering priority
+
+Treat this as a separate Eevee performance task. Do not change the working Cycles bake, Quake Direct solver, coverage floor, chart geometry, lighting policy, shadow semantics or production-atlas transaction.
+
+Recommended incremental optimization sequence:
+
+1. **Instrument before redesign.** Add per-stage timings and chart count to the Eevee report: scene clone/shadow proxy, material/camera setup, Combined/AOV renders, EXR reload, sample extraction, atlas fill and cleanup. Keep failure-only diagnostics and timings separate from production data.
+2. **Remove redundant render work.** Investigate a single Eevee render per chart that captures Combined and receiver AOV simultaneously, preferably from the render result or via a verified single-render compositor output. Preserve linear HDR Combined RGB and the exact per-pixel coverage AOV; do not rely on unverified alpha premultiplication behavior.
+3. **Reduce Python/RNA overhead.** Bulk-read each image/pass into an `array.array('f')` via `foreach_get` once per chart, then sample the flat buffer with pure-Python indexing rather than calling Blender's pixel proxy for every channel of every luxel.
+4. **Investigate capture-scene reuse separately.** Reuse the copied scene/lights/materials where possible, but retain correct per-chart target-face camera visibility and per-chart Quake shadow-proxy exclusions. Do not simply keep all receiver faces in the proxy or remove face exclusions without proving self-shadowing and surface-policy behavior are unchanged.
+5. Benchmark the same E1M1 full-map scope, Blender 5.3.0, hardware, sample setting and lighting setup against 0.21.36. Report wall time, chart count and per-stage totals. Verify resulting atlas visual parity and keep the fail-closed transaction intact.
+
+### Current repository/build state at investigation start
+
+- Active branch: `feature/eevee-chart-lightmap-bake`.
+- Branch head: `cdcbee2baacd28034ba99cf1afea5e85e0b3c6ea`, documentation record for 0.21.36.
+- Latest add-on code source commit: `3df9bac63a398d115ac4b31d557e4f17787dcb0b`.
+- Package and sidebar version: 0.21.36.
+- 0.21.36 CI: run `46804475426`, success; 355 standalone tests; installer artifact `15567819364`.
+- No performance code has been changed in this investigation entry. Any optimization requires a new version, CI, installer ZIP and Blender 5.3 runtime benchmark before being called successful.
