@@ -2347,7 +2347,7 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
     expected = 0
     stage_timings = {
         "chart_frame_seconds": 0.0,
-        "scene_clone_and_shadow_proxy_seconds": 0.0,
+        "scene_clone_and_compositor_seconds": 0.0,
         "shadow_proxy_seconds": 0.0,
         "chart_setup_seconds": 0.0,
         "render_and_write_seconds": 0.0,
@@ -2374,7 +2374,7 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
     compositor, render_layers, output = _make_compositor(scene, view_layer)
     state["compositor"] = compositor
     coverage_socket = _make_receiver_coverage_output(compositor, render_layers)
-    stage_timings["scene_clone_and_shadow_proxy_seconds"] += (
+    stage_timings["scene_clone_and_compositor_seconds"] += (
         time.perf_counter() - persistent_setup_started
     )
 
@@ -2449,154 +2449,154 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                     time.perf_counter() - chart_setup_started
                 )
 
-            combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
-            combined = _render_pass(
-                scene, compositor, output, coverage_socket,
-                combined_path, f"QSS Eevee Bake Chart {chart_index:04d}",
-                stage_timings=stage_timings,
-            )
-            images.append(combined)
-
-            readback_started = time.perf_counter()
-            capture_pixels, capture_width, capture_height, capture_channels = (
-                _read_image_pixel_buffer(combined)
-            )
-            stage_timings["pixel_readback_seconds"] += (
-                time.perf_counter() - readback_started
-            )
-
-            projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
-            valid_samples = _chart_geometry_valid_sample_mask(
-                capture_obj, chart, frame, projected_polygons=projected_polygons
-            )
-            expected += len(valid_samples)
-            sample_started = time.perf_counter()
-            missing_samples = []
-            missing_details = []
-            for sy in range(int(chart["height"])):
-                for sx in range(int(chart["width"])):
-                    if (sx, sy) not in valid_samples:
-                        continue
-                    pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
-                    pixel_index = (int(round(pixel_x)), int(round(pixel_y)))
-                    sample = bake_scope.sample_rgb_alpha_from_buffer(
-                        capture_pixels, capture_width, capture_height,
-                        capture_channels, pixel_x, pixel_y,
-                    )
-                    rgb, coverage = sample if sample is not None else (None, None)
-                    # The receiver AOV is authored as a constant grayscale
-                    # value. Its red channel is packed into straight EXR alpha;
-                    # Replace Alpha preserves the original, unpremultiplied RGB.
-                    mask_rgb = (
-                        (coverage, coverage, coverage)
-                        if coverage is not None else None
-                    )
-                    reasons = []
-                    if mask_rgb is None:
-                        reasons.append("receiver_coverage_missing_or_out_of_bounds")
-                    elif not math.isfinite(coverage):
-                        reasons.append("receiver_AOV_non_finite")
-                    elif coverage < bake_scope.MIN_RGB_COVERAGE:
-                        reasons.append("receiver_AOV_below_min_coverage")
-                    elif coverage > 1.001:
-                        reasons.append("receiver_AOV_above_unit_coverage")
-                    if rgb is None:
-                        reasons.append("Combined_out_of_bounds")
-                    elif not all(math.isfinite(value) for value in rgb):
-                        reasons.append("Combined_non_finite")
-                    if not reasons:
-                        try:
-                            # Combined RGB is unchanged by REPLACE_ALPHA. Remove
-                            # the measured raster coverage before inserting the
-                            # exact geometry-valid Quake luxel.
-                            rgb = bake_scope.normalize_coverage_rgb(rgb, coverage)
-                        except ValueError:
-                            reasons.append("receiver_coverage_invalid")
-                    if reasons:
-                        missing_samples.append((sx, sy))
-                        edge_distance = min(
-                            (
-                                lightmap_export.point_to_polygon_edge_distance_2d(
-                                    (pixel_x, pixel_y), polygon
-                                )
-                                for polygon in projected_polygons
-                            ),
-                            default=float("inf"),
-                        )
-                        missing_details.append({
-                            "sx": sx,
-                            "sy": sy,
-                            "pixel": (pixel_x, pixel_y),
-                            "pixel_index": pixel_index,
-                            "mask_rgb": mask_rgb,
-                            "combined_rgb": rgb,
-                            "edge_distance_px": edge_distance,
-                            "reasons": reasons,
-                        })
-                        continue
-                    # atlas_x/y and gutter are base-atlas pixels; the
-                    # per-luxel block is independently scaled by the working
-                    # resolution and imported lightmap pixel density.
-                    atlas_x = (int(chart["atlas_x"]) + gutter) * resolution + sx * block
-                    atlas_top = (int(chart["atlas_y"]) + gutter) * resolution + sy * block
-                    if (atlas_x < 0 or atlas_x + block > width
-                            or atlas_top < 0 or atlas_top + block > height):
-                        raise RuntimeError(
-                            f"Chart {chart_index} sample ({sx}, {sy}) lies outside the working atlas."
-                        )
-                    bottom = height - atlas_top - block
-                    for py in range(bottom, bottom + block):
-                        for px in range(atlas_x, atlas_x + block):
-                            offset = (py * width + px) * 4
-                            atlas[offset] = rgb[0]
-                            atlas[offset + 1] = rgb[1]
-                            atlas[offset + 2] = rgb[2]
-                            atlas[offset + 3] = 1.0
-                    captured += 1
-                    if mask_rgb[0] < 1.0 - 1e-6:
-                        coverage_corrected_luxels += 1
-            stage_timings["sample_validation_and_atlas_seconds"] += (
-                time.perf_counter() - sample_started
-            )
-            if missing_samples:
-                visibility_image = None
-                visibility_aov = None
-                visibility_error = None
-                try:
-                    (
-                        visibility_image, _visibility_path,
-                        visibility_aov, _visibility_aov_path,
-                    ) = _render_target_emission_diagnostic(
-                        scene, capture_obj, chart, frame, compositor, render_layers,
-                        output, output_dir, chart_index, state["materials"],
-                    )
-                    images.extend((visibility_image, visibility_aov))
-                    for item in missing_details:
-                        pixel_x, pixel_y = item["pixel"]
-                        item["visibility_rgb"] = _sample_image_rgb(
-                            visibility_image, pixel_x, pixel_y
-                        )
-                        item["visibility_aov_rgb"] = _sample_image_rgb(
-                            visibility_aov, pixel_x, pixel_y
-                        )
-                except Exception as diagnostic_exc:
-                    visibility_error = f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
-
-                report_name = _write_receiver_capture_failure_report(
-                    obj, chart, chart_index, frame, missing_details,
-                    expected_samples=len(valid_samples),
-                    captured_samples=len(valid_samples) - len(missing_samples),
-                    combined=combined, output_dir=output_dir,
-                    visibility_image=visibility_image,
-                    visibility_aov=visibility_aov,
-                    visibility_error=visibility_error,
+                combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
+                combined = _render_pass(
+                    scene, compositor, output, coverage_socket,
+                    combined_path, f"QSS Eevee Bake Chart {chart_index:04d}",
+                    stage_timings=stage_timings,
                 )
-                preview = ", ".join(str(item) for item in missing_samples[:8])
-                raise RuntimeError(
-                    f"Eevee could not capture {len(missing_samples)} receiver luxels in chart "
-                    f"{chart_index} (first: {preview}). The production atlas was not modified. "
-                    f"Details: Blender Text '{report_name}'."
+                images.append(combined)
+    
+                readback_started = time.perf_counter()
+                capture_pixels, capture_width, capture_height, capture_channels = (
+                    _read_image_pixel_buffer(combined)
                 )
+                stage_timings["pixel_readback_seconds"] += (
+                    time.perf_counter() - readback_started
+                )
+    
+                projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
+                valid_samples = _chart_geometry_valid_sample_mask(
+                    capture_obj, chart, frame, projected_polygons=projected_polygons
+                )
+                expected += len(valid_samples)
+                sample_started = time.perf_counter()
+                missing_samples = []
+                missing_details = []
+                for sy in range(int(chart["height"])):
+                    for sx in range(int(chart["width"])):
+                        if (sx, sy) not in valid_samples:
+                            continue
+                        pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                        pixel_index = (int(round(pixel_x)), int(round(pixel_y)))
+                        sample = bake_scope.sample_rgb_alpha_from_buffer(
+                            capture_pixels, capture_width, capture_height,
+                            capture_channels, pixel_x, pixel_y,
+                        )
+                        rgb, coverage = sample if sample is not None else (None, None)
+                        # The receiver AOV is authored as a constant grayscale
+                        # value. Its red channel is packed into straight EXR alpha;
+                        # Replace Alpha preserves the original, unpremultiplied RGB.
+                        mask_rgb = (
+                            (coverage, coverage, coverage)
+                            if coverage is not None else None
+                        )
+                        reasons = []
+                        if mask_rgb is None:
+                            reasons.append("receiver_coverage_missing_or_out_of_bounds")
+                        elif not math.isfinite(coverage):
+                            reasons.append("receiver_AOV_non_finite")
+                        elif coverage < bake_scope.MIN_RGB_COVERAGE:
+                            reasons.append("receiver_AOV_below_min_coverage")
+                        elif coverage > 1.001:
+                            reasons.append("receiver_AOV_above_unit_coverage")
+                        if rgb is None:
+                            reasons.append("Combined_out_of_bounds")
+                        elif not all(math.isfinite(value) for value in rgb):
+                            reasons.append("Combined_non_finite")
+                        if not reasons:
+                            try:
+                                # Combined RGB is unchanged by REPLACE_ALPHA. Remove
+                                # the measured raster coverage before inserting the
+                                # exact geometry-valid Quake luxel.
+                                rgb = bake_scope.normalize_coverage_rgb(rgb, coverage)
+                            except ValueError:
+                                reasons.append("receiver_coverage_invalid")
+                        if reasons:
+                            missing_samples.append((sx, sy))
+                            edge_distance = min(
+                                (
+                                    lightmap_export.point_to_polygon_edge_distance_2d(
+                                        (pixel_x, pixel_y), polygon
+                                    )
+                                    for polygon in projected_polygons
+                                ),
+                                default=float("inf"),
+                            )
+                            missing_details.append({
+                                "sx": sx,
+                                "sy": sy,
+                                "pixel": (pixel_x, pixel_y),
+                                "pixel_index": pixel_index,
+                                "mask_rgb": mask_rgb,
+                                "combined_rgb": rgb,
+                                "edge_distance_px": edge_distance,
+                                "reasons": reasons,
+                            })
+                            continue
+                        # atlas_x/y and gutter are base-atlas pixels; the
+                        # per-luxel block is independently scaled by the working
+                        # resolution and imported lightmap pixel density.
+                        atlas_x = (int(chart["atlas_x"]) + gutter) * resolution + sx * block
+                        atlas_top = (int(chart["atlas_y"]) + gutter) * resolution + sy * block
+                        if (atlas_x < 0 or atlas_x + block > width
+                                or atlas_top < 0 or atlas_top + block > height):
+                            raise RuntimeError(
+                                f"Chart {chart_index} sample ({sx}, {sy}) lies outside the working atlas."
+                            )
+                        bottom = height - atlas_top - block
+                        for py in range(bottom, bottom + block):
+                            for px in range(atlas_x, atlas_x + block):
+                                offset = (py * width + px) * 4
+                                atlas[offset] = rgb[0]
+                                atlas[offset + 1] = rgb[1]
+                                atlas[offset + 2] = rgb[2]
+                                atlas[offset + 3] = 1.0
+                        captured += 1
+                        if mask_rgb[0] < 1.0 - 1e-6:
+                            coverage_corrected_luxels += 1
+                stage_timings["sample_validation_and_atlas_seconds"] += (
+                    time.perf_counter() - sample_started
+                )
+                if missing_samples:
+                    visibility_image = None
+                    visibility_aov = None
+                    visibility_error = None
+                    try:
+                        (
+                            visibility_image, _visibility_path,
+                            visibility_aov, _visibility_aov_path,
+                        ) = _render_target_emission_diagnostic(
+                            scene, capture_obj, chart, frame, compositor, render_layers,
+                            output, output_dir, chart_index, state["materials"],
+                        )
+                        images.extend((visibility_image, visibility_aov))
+                        for item in missing_details:
+                            pixel_x, pixel_y = item["pixel"]
+                            item["visibility_rgb"] = _sample_image_rgb(
+                                visibility_image, pixel_x, pixel_y
+                            )
+                            item["visibility_aov_rgb"] = _sample_image_rgb(
+                                visibility_aov, pixel_x, pixel_y
+                            )
+                    except Exception as diagnostic_exc:
+                        visibility_error = f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
+    
+                    report_name = _write_receiver_capture_failure_report(
+                        obj, chart, chart_index, frame, missing_details,
+                        expected_samples=len(valid_samples),
+                        captured_samples=len(valid_samples) - len(missing_samples),
+                        combined=combined, output_dir=output_dir,
+                        visibility_image=visibility_image,
+                        visibility_aov=visibility_aov,
+                        visibility_error=visibility_error,
+                    )
+                    preview = ", ".join(str(item) for item in missing_samples[:8])
+                    raise RuntimeError(
+                        f"Eevee could not capture {len(missing_samples)} receiver luxels in chart "
+                        f"{chart_index} (first: {preview}). The production atlas was not modified. "
+                        f"Details: Blender Text '{report_name}'."
+                    )
             finally:
                 cleanup_started = time.perf_counter()
                 for image_data in images:
