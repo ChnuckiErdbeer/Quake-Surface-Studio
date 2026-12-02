@@ -27,6 +27,137 @@ AOV_NAME = "QSS_ChartTarget"
 REPORT_NAME = "QSS Eevee Chart Capture Report"
 
 
+class EeveeBakeAttemptDiagnostics:
+    """Persist chart-level Eevee bake progress and the complete failure context."""
+
+    TEXT_NAME = "QSS Eevee Bake Attempt Diagnostics"
+
+    def __init__(self, obj):
+        self.obj = obj
+        self.started = time.perf_counter()
+        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S %z")
+        self.status = "RUNNING"
+        self.stage = "operator_preflight"
+        self.output_dir = ""
+        self.chart_count = 0
+        self.chart_index = 0
+        self.charts_completed = 0
+        self.captured_samples = 0
+        self.expected_samples = 0
+        self.coverage_corrected_luxels = 0
+        self.stage_timings = {}
+        self.error = ""
+        self.traceback_text = ""
+        self._write()
+
+    @property
+    def elapsed_seconds(self):
+        return max(0.0, time.perf_counter() - self.started)
+
+    @property
+    def progress_path(self):
+        return os.path.join(self.output_dir, "eevee_bake_attempt.txt") if self.output_dir else ""
+
+    def update(self, **values):
+        for name, value in values.items():
+            if name == "stage_timings":
+                self.stage_timings = {
+                    str(key): max(0.0, float(seconds))
+                    for key, seconds in dict(value or {}).items()
+                }
+            elif hasattr(self, name):
+                setattr(self, name, value)
+        self._write()
+
+    def fail(self, exc, traceback_text=""):
+        self.status = "FAILED"
+        self.error = f"{type(exc).__name__}: {exc}"
+        self.traceback_text = str(traceback_text or "")
+        self._write()
+
+    def complete(self, result):
+        self.update(
+            status="COMPLETED",
+            stage="atlas_committed",
+            chart_count=int(result.get("charts", self.chart_count)),
+            charts_completed=int(result.get("charts", self.charts_completed)),
+            captured_samples=int(result.get("captured_luxels", self.captured_samples)),
+            expected_samples=int(result.get("expected_luxels", self.expected_samples)),
+            coverage_corrected_luxels=int(
+                result.get("coverage_corrected_luxels", self.coverage_corrected_luxels)
+            ),
+            stage_timings=result.get("stage_timings", self.stage_timings),
+        )
+
+    def _report_text(self):
+        lines = [
+            "SLOPGATE Eevee Bake Attempt Diagnostics",
+            f"Status: {self.status}",
+            f"Started: {self.started_at}",
+            f"Blender: {bpy.app.version_string}",
+            f"Current stage: {self.stage}",
+            f"Chart progress: {self.charts_completed}/{self.chart_count} completed; current={self.chart_index}",
+            f"Receiver luxels: captured={self.captured_samples}; expected_so_far={self.expected_samples}",
+            f"Coverage-corrected luxels: {self.coverage_corrected_luxels}",
+            f"Elapsed: {self.elapsed_seconds:.3f} seconds",
+            f"Capture directory: {self.output_dir or '<not created>'}",
+            f"Progress file: {self.progress_path or '<not created>'}",
+            "",
+            "Accumulated stage timings (seconds):",
+        ]
+        if self.stage_timings:
+            lines.extend(
+                f"  {name}: {seconds:.6f}"
+                for name, seconds in sorted(self.stage_timings.items())
+            )
+        else:
+            lines.append("  <no completed stages>")
+        if self.error:
+            lines.extend(("", f"Exception: {self.error}"))
+        if self.traceback_text:
+            lines.extend(("", "Python traceback:", self.traceback_text.rstrip()))
+        return "\n".join(lines) + "\n"
+
+    def _write(self):
+        report = self._report_text()
+        properties = {
+            "qss_last_bake_attempt_eevee_status": str(self.status),
+            "qss_last_bake_attempt_eevee_stage": str(self.stage),
+            "qss_last_bake_attempt_eevee_chart_index": int(self.chart_index),
+            "qss_last_bake_attempt_eevee_chart_count": int(self.chart_count),
+            "qss_last_bake_attempt_eevee_charts_completed": int(self.charts_completed),
+            "qss_last_bake_attempt_eevee_captured_samples": int(self.captured_samples),
+            "qss_last_bake_attempt_eevee_expected_samples": int(self.expected_samples),
+            "qss_last_bake_attempt_eevee_elapsed_seconds": float(self.elapsed_seconds),
+            "qss_last_bake_attempt_eevee_diagnostics_path": str(self.progress_path),
+            "qss_last_bake_attempt_eevee_error": str(self.error)[:1000],
+            "qss_last_bake_attempt_eevee_stage_timings": json.dumps(
+                self.stage_timings, sort_keys=True
+            ),
+        }
+        try:
+            for name, value in properties.items():
+                self.obj[name] = value
+        except Exception:
+            pass
+        try:
+            text = bpy.data.texts.get(self.TEXT_NAME)
+            if text is None:
+                text = bpy.data.texts.new(self.TEXT_NAME)
+            else:
+                text.clear()
+            text.write(report)
+        except Exception:
+            pass
+        if self.progress_path:
+            try:
+                with open(self.progress_path, "w", encoding="utf-8") as stream:
+                    stream.write(report)
+                    stream.flush()
+            except Exception:
+                pass
+
+
 def _collection_objects(collection):
     result = set()
 
@@ -2266,7 +2397,7 @@ def _make_camera_hidden_material(created_materials):
 
 
 def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=16.0,
-                      guard_pixels=2, render_samples=64):
+                      guard_pixels=2, render_samples=64, progress=None):
     """Capture all supported receiver charts with Eevee and return an uncommitted atlas.
 
     Only the current chart is camera-visible; the policy-filtered shadow proxy
@@ -2365,6 +2496,17 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         "cleanup_seconds": 0.0,
     }
     start = time.perf_counter()
+    if progress is not None:
+        progress.update(
+            stage="capture_scene_setup",
+            output_dir=output_dir,
+            chart_count=len(charts),
+            charts_completed=0,
+            chart_index=0,
+            captured_samples=0,
+            expected_samples=0,
+            stage_timings=stage_timings,
+        )
     persistent_setup_started = time.perf_counter()
     state = _clone_map_to_capture_scene(
         context.scene, objects, obj, set(), build_shadow_proxy=False
@@ -2385,14 +2527,27 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
     stage_timings["scene_clone_and_compositor_seconds"] += (
         time.perf_counter() - persistent_setup_started
     )
+    if progress is not None:
+        progress.update(stage="chart_frame", stage_timings=stage_timings)
 
     try:
         for chart_index, chart in enumerate(charts, start=1):
+            if progress is not None:
+                progress.update(
+                    stage="chart_frame",
+                    chart_index=chart_index,
+                    charts_completed=chart_index - 1,
+                    captured_samples=captured,
+                    expected_samples=expected,
+                    stage_timings=stage_timings,
+                )
             frame_started = time.perf_counter()
             frame = _make_chart_frame(
                 obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
             )
             stage_timings["chart_frame_seconds"] += time.perf_counter() - frame_started
+            if progress is not None:
+                progress.update(stage="shadow_proxy_build", stage_timings=stage_timings)
 
             images = []
             try:
@@ -2407,6 +2562,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                 stage_timings["shadow_proxy_seconds"] += (
                     time.perf_counter() - proxy_started
                 )
+                if progress is not None:
+                    progress.update(stage="chart_material_setup", stage_timings=stage_timings)
 
                 # Preserve the same face-specific shadow policy, but reuse the
                 # copied map scene, lamps, AOV materials, camera and compositor.
@@ -2456,6 +2613,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                 stage_timings["chart_setup_seconds"] += (
                     time.perf_counter() - chart_setup_started
                 )
+                if progress is not None:
+                    progress.update(stage="render_and_write", stage_timings=stage_timings)
 
                 combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
                 combined = _render_pass(
@@ -2464,6 +2623,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                     stage_timings=stage_timings,
                 )
                 images.append(combined)
+                if progress is not None:
+                    progress.update(stage="pixel_readback", stage_timings=stage_timings)
     
                 readback_started = time.perf_counter()
                 capture_pixels, capture_width, capture_height, capture_channels = (
@@ -2472,6 +2633,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                 stage_timings["pixel_readback_seconds"] += (
                     time.perf_counter() - readback_started
                 )
+                if progress is not None:
+                    progress.update(stage="sample_validation_and_atlas", stage_timings=stage_timings)
     
                 projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
                 valid_samples = _chart_geometry_valid_sample_mask(
@@ -2566,10 +2729,20 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                 stage_timings["sample_validation_and_atlas_seconds"] += (
                     time.perf_counter() - sample_started
                 )
+                if progress is not None:
+                    progress.update(
+                        stage="failure_visibility_diagnostics" if missing_samples else "chart_cleanup",
+                        captured_samples=captured,
+                        expected_samples=expected,
+                        coverage_corrected_luxels=coverage_corrected_luxels,
+                        stage_timings=stage_timings,
+                    )
                 if missing_samples:
                     visibility_image = None
                     visibility_aov = None
                     visibility_error = None
+                    if progress is not None:
+                        progress.update(stage="failure_visibility_diagnostics", stage_timings=stage_timings)
                     try:
                         (
                             visibility_image, _visibility_path,
@@ -2606,6 +2779,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                         f"Details: Blender Text '{report_name}'."
                     )
             finally:
+                if progress is not None:
+                    progress.update(stage="chart_cleanup", stage_timings=stage_timings)
                 cleanup_started = time.perf_counter()
                 for image_data in images:
                     _remove_image(image_data)
@@ -2613,12 +2788,44 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                 stage_timings["cleanup_seconds"] += (
                     time.perf_counter() - cleanup_started
                 )
+            if progress is not None:
+                progress.update(
+                    stage="chart_completed",
+                    charts_completed=chart_index,
+                    chart_index=chart_index,
+                    captured_samples=captured,
+                    expected_samples=expected,
+                    coverage_corrected_luxels=coverage_corrected_luxels,
+                    stage_timings=stage_timings,
+                )
     finally:
+        cleanup_started = time.perf_counter()
+        if progress is not None:
+            progress.update(stage="capture_scene_cleanup", stage_timings=stage_timings)
         cleanup_capture_scene(state)
+        stage_timings["cleanup_seconds"] += time.perf_counter() - cleanup_started
+        if progress is not None:
+            progress.update(
+                stage="final_coverage_validation",
+                captured_samples=captured,
+                expected_samples=expected,
+                stage_timings=stage_timings,
+            )
 
     if captured != expected or expected <= 0:
         raise RuntimeError(
             f"Eevee bake coverage validation failed ({captured}/{expected} receiver luxels)."
+        )
+    if progress is not None:
+        progress.update(
+            status="CAPTURE_COMPLETE",
+            stage="backend_capture_complete",
+            charts_completed=len(charts),
+            chart_index=len(charts),
+            captured_samples=captured,
+            expected_samples=expected,
+            coverage_corrected_luxels=coverage_corrected_luxels,
+            stage_timings=stage_timings,
         )
     return {
         "pixels": atlas,

@@ -1603,3 +1603,36 @@ After CI packages 0.21.41, re-run the same Blender 5.3.0 full-map E1M1 bake. Con
 - SHA-256: `a7766dddf4c528edf3a84f16c34361f92c7687be097441b00ff7ba60fc357154`.
 - Downloaded ZIP integrity verified locally: **59 entries**, no corrupt members, correct install root `quake_surface_studio/__init__.py`, `bl_info` version 0.21.41, `addon.py::ADDON_VERSION` 0.21.41, coverage floor 0.03125, exact chart-62 regression value 0.05081177 and below-floor rejection test 0.03124.
 - CI verifies Python compilation, standalone tests and package assembly; it does not execute Blender's Eevee renderer.
+
+## 2026-12-02 — SLOPGATE 0.21.42 Eevee attempt diagnostics candidate
+
+### Repository/branch verification
+
+- Active feature baseline: \`feature/eevee-chart-lightmap-bake\`, head \`ded9be73c250b4ec6b39b3ff19d1886beed629f4\`, package manifest and \`addon.py::ADDON_VERSION\` both report **0.21.36**.
+- Isolated Eevee performance branch: \`perf/eevee-chart-capture\`, preceding head \`f2c124302aa76bf138c33cc0dbd9ffaf628864f6\`, package manifest and sidebar version both report **0.21.41**.
+- Draft PR #8 remains open from \`perf/eevee-chart-capture\` into \`feature/eevee-chart-lightmap-bake\`; no branch merge or active-baseline change was made.
+- The 0.21.41 code/version commit \`eae5d20e01fa63af86768a0fb51089f640ef8c09\` passed push CI run \`46828874180\` and PR CI run \`46828879049\`; both ran 363 standalone tests, Python compilation and package assembly. The later handoff-only head \`f2c1243...\` also passed PR workflow run \`46829005094\`.
+
+### Code review finding
+
+The 0.21.41 backend accumulates per-stage timing values locally but only returns them after a complete capture. The add-on's Eevee exception handler reports the exception to Blender and logs its message, but does not persist the exception traceback or chart-level progress. A run that stops before successful backend return can therefore leave diagnostics showing no timings and no actual stopping stage. The current chart-specific receiver-coverage report only covers the missing-sample validation path; it is not a general exception report.
+
+### 0.21.42 instrumentation
+
+- Adds the \`QSS Eevee Bake Attempt Diagnostics\` Blender Text block.
+- Writes a sidecar \`eevee_bake_attempt.txt\` in the temporary capture directory so the last state is available outside the .blend file.
+- Records current stage, chart index and total, completed charts, captured/expected luxels, elapsed time, accumulated stage timings and output directory.
+- Writes progress before the costly chart stages (shadow proxy, chart setup, Eevee render, EXR readback, sample validation) and after chart cleanup.
+- Captures the full Python traceback and exception message on failure. Reports success only after the operator has committed the atlas.
+- The existing detailed \`QSS Eevee Bake Failure Diagnostics\` report remains separate and unchanged for receiver-coverage failures.
+- No changes to the 1/32 minimum receiver coverage, 32x maximum correction, geometry/raster/sample mapping, shadow policy, Cycles, Quake Direct or production-atlas transaction.
+
+### Runtime test requested
+
+Install 0.21.42 in Blender 5.3 on Linux, open the same fresh E1M1 import and run one full-scope Eevee bake. After it returns or fails, provide:
+1. The complete \`QSS Eevee Bake Attempt Diagnostics\` Text block.
+2. The \`QSS Eevee Bake Failure Diagnostics\` Text block too, if it was created.
+3. The final Blender operator error message, if shown.
+
+If the Text block is unavailable, the attempt report sidecar is \`eevee_bake_attempt.txt\` inside the temporary capture directory printed in the report. The output directory and its EXRs are retained for diagnosis. The 1/32 threshold is not lowered further without a new measured failure sample. Blender GUI/Eevee runtime, full-map completion, performance and target-engine parity remain unverified.
+

@@ -1,4 +1,12 @@
-# SLOPGATE 0.21.41
+# SLOPGATE 0.21.42
+
+## 0.21.42 — persist Eevee bake attempt diagnostics
+
+- Adds a live `QSS Eevee Bake Attempt Diagnostics` Text block and a `eevee_bake_attempt.txt` sidecar in the capture's temporary output directory.
+- Records the current bake stage, chart index/count, completed charts, captured/expected receiver luxels, elapsed time, and accumulated stage timings. Progress is written before long-running shadow-proxy construction and render stages, and after each chart.
+- On failure, records the exception type/message and full Python traceback. On success, marks the report complete only after the production atlas commit.
+- Extends the ordinary SLOPGATE diagnostics report with the last Eevee attempt status, stage, chart progress, elapsed time, report path and error.
+- This is instrumentation only. The 1/32 coverage floor and 32x correction bound, pixel sampling, shadow-proxy construction, Cycles, Quake Direct and fail-closed atlas transaction are unchanged. No renderer runtime success or performance improvement is implied.
 
 ## 0.21.41 — admit measured 5.08% Eevee edge coverage
 

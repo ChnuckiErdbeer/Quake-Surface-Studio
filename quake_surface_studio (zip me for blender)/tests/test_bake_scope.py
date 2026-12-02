@@ -10,6 +10,29 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 import bake_scope
 
 
+class EeveeBakeAttemptDiagnosticsContractTests(unittest.TestCase):
+    def test_backend_persists_chart_progress_and_stage_timings(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / "eevee_lightmap_bake.py").read_text(encoding="utf-8")
+        self.assertIn("class EeveeBakeAttemptDiagnostics:", source)
+        self.assertIn("eevee_bake_attempt.txt", source)
+        for stage in (
+            "shadow_proxy_build",
+            "render_and_write",
+            "pixel_readback",
+            "sample_validation_and_atlas",
+            "capture_scene_cleanup",
+        ):
+            self.assertIn(f'stage="{stage}"', source)
+
+    def test_bake_operator_records_full_exception_traceback(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / "addon.py").read_text(encoding="utf-8")
+        self.assertIn("progress=attempt", source)
+        self.assertIn("attempt.fail(exc, traceback.format_exc())", source)
+        self.assertIn("attempt.complete(result)", source)
+
+
 class SelectiveBakeScopeTests(unittest.TestCase):
     def test_bake_luxel_values_are_assigned_before_nonfinite_validation(self):
         addon_path = Path(__file__).resolve().parent.parent / "addon.py"
