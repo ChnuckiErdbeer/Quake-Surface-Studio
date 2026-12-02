@@ -1172,8 +1172,22 @@ The 0.21.31 user report found 17 missing receiver luxels in chart 1. The capture
 - Missing samples still cause the bake to cancel. No threshold was lowered, no sample was black-filled, and the production atlas is not modified. The additional diagnostic renders run only after a failed coverage check; successful bake behavior is unchanged.
 - The diagnostics should distinguish: visibility AOV tagged + normal receiver AOV missing (normal material/AOV path); both AOVs missing (geometry/raster/pixel-centre mismatch); AOVs tagged but Combined missing/non-finite (render-buffer/value issue).
 
+### Build verification and installer
+
+- Add-on version: **0.21.33**.
+- Implementation commits:
+  - `9ef2af2059501e7971340876ec310780f1e7a1ea` — instrument missing receiver luxels and write failure-only Blender Text diagnostics.
+  - `6ecd5a77f4799aff9b51db54e5d9d169e0ac9535` — add polygon edge-distance helper.
+  - `4c2509e39a2d4934477ab260c6a70d94f4388ff1` — add edge-distance regression tests.
+  - `aa23d20b46235e52dd2f68429bbf1f1804e8e3db` and `6797a3a2a5bf2beedbe00fdad4d4aaa51bc3f698` — synchronize package manifest and sidebar version to 0.21.33.
+- CI/package source commit: `8079f141593c57b8ba27299fd89ad025049a49aa`.
+- QSS Python workflow run `46774804262`: success. Python compilation passed; **342 standalone tests passed**; package version read, Blender folder assembly and installer upload passed. CI verified the package root `dist/quake_surface_studio/__init__.py`.
+- Installer: `Quake-Surface-Studio-v0.21.33-Blender-Install`, artifact ID `15554120950`, 372,283 bytes, SHA-256 `d1b6336175a919d83d2edef7fc726aee17663e3650beef63ed5ffa0bd48f23c9`, expires 2027-03-01.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46774804262/artifacts/15554120950
+- An intermediate workflow on the manifest-only version bump failed because the sidebar constant was still 0.21.32. The subsequent internal version synchronization commit corrected this, and exact package/CI workflow `46774804262` passed. Do not treat the intermediate failure as the final build status.
+
 ### Verification boundary
 
 - This is diagnostic instrumentation, not a fix for the 17 missing samples. Do not claim the coverage problem is solved until a Blender 5.3 run validates the same map/chart.
-- CI must verify compilation, all standalone tests, version synchronization and installer packaging at the exact source head.
+- CI verifies compilation, standalone tests, version synchronization and installer packaging only; it does not run Blender's Eevee renderer.
 - Next user test: install 0.21.33, repeat the same E1M1/world-chart bake. If it fails, copy the complete **QSS Eevee Bake Failure Diagnostics** Text datablock. The report now contains the per-luxel evidence needed to select the next code change.
