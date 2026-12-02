@@ -15,7 +15,7 @@ The archive filename and some historic headings contain the old spelling “Slip
 
 - Product: **SLOPGATE**, a Blender add-on and workflow for Quake BSP map import, texture editing/painting, lighting, map inspection and export.
 - Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
-- Current active Eevee development branch: feature/eevee-chart-lightmap-bake (latest inspected add-on version 0.21.36; code-build source commit to be recorded after CI). Other branches contain older or separate work; inspect branch head and manifest rather than relying on a branch name.
+- Current active Eevee development branch: feature/eevee-chart-lightmap-bake (latest inspected add-on version 0.21.36; verified installer source commit 3df9bac63a398d115ac4b31d557e4f17787dcb0b). The branch head may be a subsequent documentation-only commit; inspect current refs before modifying. Other branches contain older or separate work; inspect branch head and manifest rather than relying on a branch name.
 - Target interactive environment: Blender 5.3 on Linux.
 - Target map format: Quake 1 BSP29. Target engines include Ironwail and the Quake 2021 rerelease; validate each independently.
 - The add-on's package folder and internal identifiers still use quake_surface_studio / QSS for compatibility. Do not perform a partial global rename. New user-visible branding, log entries and new code labels should use SLOPGATE.
@@ -1330,4 +1330,9 @@ Both samples are at opposite top corners of the chart, with projected edge dista
 
 - Add-on version: 0.21.36.
 - Branch: feature/eevee-chart-lightmap-bake.
-- Exact source commit, CI run, test count, artifact ID, artifact size and SHA-256: append after the new workflow completes. The artifact from 0.21.35 is not an installer for this change.
+- Exact installer source commit: 3df9bac63a398d115ac4b31d557e4f17787dcb0b.
+- QSS Python workflow run 46804475426 (run 1371): success. Python compilation passed; **355 standalone tests passed**; package version read, package assembly and installer upload passed.
+- Installer: Quake-Surface-Studio-v0.21.36-Blender-Install, artifact ID 15567819364, **376,425 bytes**, SHA-256 `cc8ea20f726f938478e712c5f1451509f71ad83c6091a9b4506e195e819b1e7e`.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46804475426/artifacts/15567819364
+- Downloaded ZIP integrity verified: 59 entries, no corrupt member, and the package root contains quake_surface_studio/__init__.py with manifest version 0.21.36.
+- The artifact was assembled from the exact code-build source commit above. The later handoff-only commit does not change packaged add-on code.

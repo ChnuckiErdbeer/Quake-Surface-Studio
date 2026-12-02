@@ -16726,3 +16726,14 @@ The branch file's chart sampling loop currently classifies an AOV value below 0.
 2. For the 17-luxel failure, obtain the complete Eevee chart report, especially chart dimensions, geometry-valid centre count, target-emission visibility-AOV tagged count, normal AOV tagged count, missing/occluded/outside sample count, pixel bounds and the listed first missing coordinates.
 3. Reconcile PR #7's current source head with the exact 0.21.31 installer contents before editing or building. Inspect branch history/diffs and restore a coherent production implementation if the current source mismatch is real.
 4. Keep Cycles default and all existing atlas transaction safeguards. No Blender runtime validation is established beyond the user's report; CI must be reported separately.
+
+
+## 2026-12-02 — 0.21.35 full-map Eevee failure and 0.21.36 coverage-floor update
+
+The user tested SLOPGATE 0.21.35 in Blender 5.3.0 with a fresh E1M1 import, Eevee preview and Eevee bake, full-map scope (Only Selected Faces unchecked). The earlier right-handed chart-basis error no longer occurred. Capture progressed to chart 4, a 57 x 36 world chart with 335 geometry-valid luxels; 333 were captured and two failed.
+
+The complete failure report showed only chart coordinates (0,35) and (56,35) missing. Both had zero projected edge distance; receiver AOV and independent unlit visibility AOV agreed at 0.08215332 and 0.07073975 respectively. Combined RGB was finite and scaled by the same measured coverage factor. This identified the 0.21.34 normalizer's 0.125 minimum coverage as the rejection point: both samples were visible and geometry-valid but below the configured floor. The production atlas was not modified.
+
+The 0.21.36 change lowers the minimum accepted coverage to 0.0625 (1/16), limiting correction to 16x while keeping geometry-valid checks, AOV consistency, finite/range validation, and fail-closed atlas transaction behavior. Coverage below 1/16 is still rejected. No luxel positions, chart dimensions, Cycles behavior or Quake Direct behavior are changed. Two tests cover the exact reported coverage values, the 1/16 boundary, and rejection just below it.
+
+Build: source commit 3df9bac63a398d115ac4b31d557e4f17787dcb0b; CI run 46804475426 succeeded with 355 tests; installer artifact 15567819364 (376,425 bytes); SHA-256 cc8ea20f726f938478e712c5f1451509f71ad83c6091a9b4506e195e819b1e7e. The verified ZIP contains 59 entries and the installable package root. Blender runtime retest of 0.21.36 remains outstanding.
