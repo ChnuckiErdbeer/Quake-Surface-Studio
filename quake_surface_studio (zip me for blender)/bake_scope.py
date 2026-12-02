@@ -49,6 +49,32 @@ def normalize_coverage_rgb(rgb, coverage, *, minimum_coverage=MIN_RGB_COVERAGE):
     return tuple(channel / amount for channel in values)
 
 
+def sample_rgb_alpha_from_buffer(pixels, width, height, channels, x, y):
+    """Sample RGB and straight alpha from a packed image pixel buffer.
+
+    Coordinates retain the existing nearest-pixel convention used by the
+    Eevee EXR sampler. Returns None for out-of-bounds or malformed buffers.
+    """
+    try:
+        width = int(width)
+        height = int(height)
+        channels = int(channels)
+        ix = int(round(float(x)))
+        iy = int(round(float(y)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if width <= 0 or height <= 0 or channels < 3:
+        return None
+    if ix < 0 or iy < 0 or ix >= width or iy >= height:
+        return None
+    offset = (iy * width + ix) * channels
+    if offset + 2 >= len(pixels):
+        return None
+    rgb = tuple(float(pixels[offset + channel]) for channel in range(3))
+    alpha = float(pixels[offset + 3]) if channels >= 4 and offset + 3 < len(pixels) else None
+    return rgb, alpha
+
+
 def resolve_target_faces(
     face_count: int,
     selected_faces=None,
