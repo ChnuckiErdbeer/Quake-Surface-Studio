@@ -265,19 +265,25 @@ class PixelBufferSamplingTests(unittest.TestCase):
         result = bake_scope.sample_rgb_alpha_from_buffer(
             pixels, 2, 1, 4, 1.0, 0.0
         )
-        self.assertEqual(result, ((1.1, 1.2, 1.3), 0.75))
+        self.assertIsNotNone(result)
+        rgb, alpha = result
+        for actual, expected in zip(rgb, (1.1, 1.2, 1.3)):
+            self.assertAlmostEqual(actual, expected, places=6)
+        self.assertAlmostEqual(alpha, 0.75, places=6)
 
     def test_uses_existing_nearest_pixel_rounding(self):
         pixels = array.array("f", [
             0.1, 0.2, 0.3, 0.4,
             1.1, 1.2, 1.3, 0.75,
         ])
-        self.assertEqual(
-            bake_scope.sample_rgb_alpha_from_buffer(
-                pixels, 2, 1, 4, 0.1, 0.0
-            ),
-            ((0.1, 0.2, 0.3), 0.4),
+        result = bake_scope.sample_rgb_alpha_from_buffer(
+            pixels, 2, 1, 4, 0.1, 0.0
         )
+        self.assertIsNotNone(result)
+        rgb, alpha = result
+        for actual, expected in zip(rgb, (0.1, 0.2, 0.3)):
+            self.assertAlmostEqual(actual, expected, places=6)
+        self.assertAlmostEqual(alpha, 0.4, places=6)
 
     def test_returns_none_outside_image_or_for_malformed_buffer(self):
         pixels = array.array("f", [0.1, 0.2, 0.3, 0.4])
@@ -290,10 +296,14 @@ class PixelBufferSamplingTests(unittest.TestCase):
 
     def test_rgb_buffers_without_alpha_do_not_fabricate_coverage(self):
         pixels = array.array("f", [0.1, 0.2, 0.3])
-        self.assertEqual(
-            bake_scope.sample_rgb_alpha_from_buffer(pixels, 1, 1, 3, 0.0, 0.0),
-            ((0.1, 0.2, 0.3), None),
+        result = bake_scope.sample_rgb_alpha_from_buffer(
+            pixels, 1, 1, 3, 0.0, 0.0
         )
+        self.assertIsNotNone(result)
+        rgb, alpha = result
+        for actual, expected in zip(rgb, (0.1, 0.2, 0.3)):
+            self.assertAlmostEqual(actual, expected, places=6)
+        self.assertIsNone(alpha)
 
 
 class ReceiverCoverageNormalizationTests(unittest.TestCase):
