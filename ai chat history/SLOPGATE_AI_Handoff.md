@@ -1243,4 +1243,32 @@ The user supplied the complete **QSS Eevee Bake Failure Diagnostics** report for
 
 ### Verification boundary
 
-This code change is based on the user's actual Blender 5.3 coverage diagnostics, but a successful runtime retest is still required. CI validates only Python compilation, standalone tests and package assembly; it does not run Blender's Eevee renderer. The same E1M1 chart should now capture all 70 geometry-valid samples (including the 17 previously antialiased boundary samples) and the atlas should commit only after full-chart validation.
+The first Blender 5.3 runtime retest is now recorded below and confirms the previously failing E1M1 chart captures all 70 geometry-valid samples. CI still validates Python compilation, standalone tests and package assembly only; it does not execute Eevee. A one-chart pass does not yet establish a full-map bake or in-game visual parity.
+
+
+## 2026-12-02 — SLOPGATE 0.21.34 Blender 5.3 runtime retest: chart coverage passed
+
+The user tested the 0.21.34 Eevee coverage-correction build in Blender 5.3.0 on the same E1M1 chart that previously failed with 17 receiver luxels below the old 0.5 cutoff.
+
+User-reported completion message:
+
+> Eevee bake complete: 70 luxels across 1 charts; 52 edge luxels coverage-corrected; mean 0.01444. Direct lighting and shadows only; diffuse GI is not included yet.
+
+### Result and interpretation
+
+- **70/70 geometry-valid luxels captured** on the previously failing 7 x 10 chart. The 17 formerly rejected boundary samples no longer stop the bake.
+- The Eevee bake operator reached its successful completion path and committed the atlas; this is a user-reported Blender runtime pass, not just a CI/source test.
+- The reported mean is `0.01444`.
+- The UI currently labels the count of 52 as “edge luxels coverage-corrected”. In code, this counter increments for any sample whose receiver AOV coverage is below 1.0, so interpret it more precisely as **fractional-coverage luxels**, not necessarily 52 samples exclusively on the geometric perimeter.
+- This test covers one chart, not every chart in E1M1. It validates the fix against the reproducible failure but does not yet prove whole-map completion or visual parity in Ironwail.
+- Expected scope remains direct lighting and shadows only; diffuse GI is not included in this Eevee backend.
+
+### Current status and next validation
+
+The specific 17-sample boundary-coverage failure is **runtime-confirmed fixed** on Blender 5.3.0 for the tested chart. Preserve the 0.125 minimum coverage floor and the fail-closed atlas transaction.
+
+Next acceptance steps, without changing code unless a new defect appears:
+1. Run a broader/full-map Eevee bake to exercise other chart shapes, interior samples and very small edge coverage.
+2. Inspect the baked result in Blender for edge brightness discontinuities or over-amplified samples.
+3. Export/inspect in Ironwail and compare the affected surfaces. Do not equate bake completion with in-game lighting parity.
+4. Keep Cycles and Quake Direct regressions out of scope unless new evidence shows a regression.
