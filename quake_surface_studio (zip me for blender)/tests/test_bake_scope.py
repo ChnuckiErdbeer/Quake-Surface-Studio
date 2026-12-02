@@ -395,7 +395,14 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
         ]
         self.assertIn("new", node_names)
         source = module_path.read_text(encoding="utf-8")
-        self.assertIn('set_alpha.mode = "REPLACE_ALPHA"', source)
+        self.assertIn('type_socket = set_alpha.inputs.get("Type")', source)
+        self.assertIn('type_socket.default_value = "REPLACE_ALPHA"', source)
+        self.assertIn('elif hasattr(set_alpha, "mode")', source)
+        self.assertNotIn('set_alpha.mode = "REPLACE_ALPHA"', source.split(
+            "def _make_receiver_coverage_output", 1
+        )[1].split("def _read_image_pixel_buffer", 1)[0].split(
+            'elif hasattr(set_alpha, "mode")', 1
+        )[0])
         self.assertIn("CompositorNodeSeparateColor", source)
 
     def test_eevee_capture_scene_is_cloned_once_outside_chart_loop(self):
