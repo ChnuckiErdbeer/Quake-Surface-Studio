@@ -1,4 +1,13 @@
-# SLOPGATE 0.21.36
+# SLOPGATE 0.21.37
+
+## 0.21.37 — single-pass Eevee chart capture
+
+- The Eevee chart bake now renders Combined lighting and receiver coverage in one pass per chart. A compositor Set Alpha node packs the receiver AOV red channel into the straight alpha channel of the same RGBA OpenEXR. Replace Alpha is used so Combined RGB is not premultiplied before coverage normalization.
+- Per-luxel sampling now bulk-reads the EXR pixel buffer once with Blender's `foreach_get()`, then performs ordinary Python buffer indexing. Nearest-pixel rounding, chart coordinates, the 1/16 coverage floor, finite/range checks, and fail-closed atlas validation are unchanged.
+- Failure-only visibility diagnostics remain separate and continue to run only after a chart coverage failure. The failure report identifies the combined/coverage-alpha EXR.
+- Successful Eevee bake diagnostics now include chart count, backend elapsed time, and stage timings for frame setup, scene/shadow-proxy construction, chart setup, render/write, EXR load, pixel readback, sample/atlas work and cleanup.
+- This is a targeted reduction in render and image-I/O work; per-chart scene cloning and shadow-proxy construction are intentionally still present pending profiling. Blender 5.3 runtime and full-map E1M1 benchmark are required before claiming a particular speedup.
+
 
 ## 0.21.36 — support low but measurable Eevee chart-corner coverage
 
