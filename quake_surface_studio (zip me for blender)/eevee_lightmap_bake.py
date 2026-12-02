@@ -1508,6 +1508,11 @@ def _build_eevee_shadow_proxy(
     the current chart's receiver faces and non-blocking Quake surfaces.
     """
     source_mesh = capture_obj.data
+    policy_mesh = bsp_obj.data
+    if len(policy_mesh.polygons) != len(source_mesh.polygons):
+        raise RuntimeError(
+            "Eevee shadow proxy source and capture meshes have different face counts."
+        )
     model_attribute = source_mesh.attributes.get("qss_bsp_model_id")
     if model_attribute is None or len(model_attribute.data) != len(source_mesh.polygons):
         raise RuntimeError(
@@ -1522,9 +1527,9 @@ def _build_eevee_shadow_proxy(
 
     model_ids = [int(item.value) for item in model_attribute.data]
     surface_shadow_flags = []
-    for polygon in source_mesh.polygons:
+    for polygon in policy_mesh.polygons:
         slot = int(polygon.material_index)
-        material = source_mesh.materials[slot] if 0 <= slot < len(source_mesh.materials) else None
+        material = policy_mesh.materials[slot] if 0 <= slot < len(policy_mesh.materials) else None
         policy = str(
             material.get("qss_surface_policy", surface_policy.POLICY_RENDER)
         ) if material else surface_policy.POLICY_RENDER
@@ -1549,6 +1554,11 @@ def _build_eevee_shadow_proxy(
                 "Eevee shadow proxy face count does not match the capture mesh."
             )
 
+        for face in bm.faces:
+            # The capture mesh's visible material slots are reassigned for
+            # every chart. Restore the original BSP slot on the temporary
+            # proxy before conversion so shadow materials remain stable.
+            face.material_index = int(policy_mesh.polygons[face.index].material_index)
         for face in list(bm.faces):
             if not keep_mask[face.index]:
                 bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
@@ -1564,7 +1574,7 @@ def _build_eevee_shadow_proxy(
     )
     capture_scene.collection.objects.link(proxy)
     proxy.matrix_world = capture_obj.matrix_world.copy()
-    for material in source_mesh.materials:
+    for material in policy_mesh.materials:
         proxy_mesh.materials.append(material)
 
     # The original mesh remains camera-visible but cannot cast any shadows.
@@ -1596,7 +1606,10 @@ def _build_eevee_shadow_proxy(
     }
 
 
-def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_polygon_indices):
+def _clone_map_to_capture_scene(
+    source_scene, active_objects, bsp_obj, target_polygon_indices, *,
+    build_shadow_proxy=True,
+):
     capture_scene = bpy.data.scenes.new("QSS Eevee Chart Capture [Temporary]")
     cloned_objects = {}
     created_meshes = []
@@ -1666,13 +1679,15 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             background.inputs["Strength"].default_value = 0.0
         capture_scene.world = world
 
-        shadow_policy_report = _build_eevee_shadow_proxy(
-            bsp_obj,
-            cloned_objects[bsp_obj],
-            capture_scene,
-            created_meshes,
-            excluded_receiver_face_indices=target_polygon_indices,
-        )
+        shadow_policy_report = None
+        if build_shadow_proxy:
+            shadow_policy_report = _build_eevee_shadow_proxy(
+                bsp_obj,
+                cloned_objects[bsp_obj],
+                capture_scene,
+                created_meshes,
+                excluded_receiver_face_indices=target_polygon_indices,
+            )
 
         return {
             "scene": capture_scene,
@@ -1685,6 +1700,10 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             "worlds": created_worlds,
             "compositor": compositor_tree,
             "shadow_policy": shadow_policy_report,
+            "shadow_proxy": (
+                shadow_policy_report.get("object")
+                if shadow_policy_report else None
+            ),
         }
     except Exception:
         cleanup_capture_scene({
@@ -2127,16 +2146,20 @@ def _make_chart_frame(obj, chart, sample_spacing=16.0, guard_pixels=2):
 
 
 def _setup_camera(scene, frame, state):
-    camera_data = bpy.data.cameras.new("QSS Eevee Chart Camera [Temporary]")
-    state.setdefault("cameras", []).append(camera_data)
+    camera_obj = state.get("camera_object")
+    if camera_obj is None or camera_obj.name not in bpy.data.objects:
+        camera_data = bpy.data.cameras.new("QSS Eevee Chart Camera [Temporary]")
+        state.setdefault("cameras", []).append(camera_data)
+        camera_obj = bpy.data.objects.new(
+            "QSS Eevee Chart Camera [Temporary]", camera_data
+        )
+        scene.collection.objects.link(camera_obj)
+        state["camera_object"] = camera_obj
+    camera_data = camera_obj.data
     camera_data.type = "ORTHO"
     camera_data.sensor_fit = "HORIZONTAL"
     camera_data.ortho_scale = frame["orthographic_width"]
     camera_data.clip_end = max(10000.0, float(frame["camera_offset"]) * 4.0)
-    camera_obj = bpy.data.objects.new(
-        "QSS Eevee Chart Camera [Temporary]", camera_data
-    )
-    scene.collection.objects.link(camera_obj)
     camera_obj.matrix_world = frame["camera_matrix"]
     scene.camera = camera_obj
     return camera_obj
@@ -2155,6 +2178,29 @@ def _set_report_text(report):
 def _draw_report(self, context):
     for line in self._lines:
         self.layout.label(text=line)
+
+
+def cleanup_chart_shadow_proxy(state):
+    """Remove only the disposable shadow proxy for the chart just captured."""
+    proxy = state.get("shadow_proxy")
+    if proxy is None:
+        return
+    proxy_mesh = getattr(proxy, "data", None)
+    try:
+        bpy.data.objects.remove(proxy, do_unlink=True)
+    except (ReferenceError, RuntimeError):
+        pass
+    if proxy_mesh is not None and getattr(proxy_mesh, "users", 1) == 0:
+        try:
+            bpy.data.meshes.remove(proxy_mesh)
+        except (ReferenceError, RuntimeError):
+            pass
+    try:
+        state.get("meshes", []).remove(proxy_mesh)
+    except (ValueError, ReferenceError):
+        pass
+    state["shadow_proxy"] = None
+    state["shadow_policy"] = None
 
 
 def cleanup_capture_scene(state):
@@ -2302,6 +2348,7 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
     stage_timings = {
         "chart_frame_seconds": 0.0,
         "scene_clone_and_shadow_proxy_seconds": 0.0,
+        "shadow_proxy_seconds": 0.0,
         "chart_setup_seconds": 0.0,
         "render_and_write_seconds": 0.0,
         "exr_load_seconds": 0.0,
@@ -2310,96 +2357,97 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         "cleanup_seconds": 0.0,
     }
     start = time.perf_counter()
-    for chart_index, chart in enumerate(charts, start=1):
-        frame_started = time.perf_counter()
-        frame = _make_chart_frame(
-            obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
-        )
-        stage_timings["chart_frame_seconds"] += time.perf_counter() - frame_started
+    persistent_setup_started = time.perf_counter()
+    state = _clone_map_to_capture_scene(
+        context.scene, objects, obj, set(), build_shadow_proxy=False
+    )
+    scene = state["scene"]
+    capture_obj = state["cloned_objects"][obj]
+    capture_mesh = capture_obj.data
+    capture_obj.visible_shadow = False
+    camera_hidden = _make_camera_hidden_material(state["materials"])
+    realtime_material_slots = {}
+    view_layer = scene.view_layers[0]
+    aov = view_layer.aovs.add()
+    aov.name = AOV_NAME
+    aov.type = "COLOR"
+    compositor, render_layers, output = _make_compositor(scene, view_layer)
+    state["compositor"] = compositor
+    coverage_socket = _make_receiver_coverage_output(compositor, render_layers)
+    stage_timings["scene_clone_and_shadow_proxy_seconds"] += (
+        time.perf_counter() - persistent_setup_started
+    )
 
-        scene_clone_started = time.perf_counter()
-        state = _clone_map_to_capture_scene(
-            context.scene, objects, obj, set(chart["polygon_indices"])
-        )
-        stage_timings["scene_clone_and_shadow_proxy_seconds"] += (
-            time.perf_counter() - scene_clone_started
-        )
-        images = []
-        try:
-            chart_setup_started = time.perf_counter()
-            scene = state["scene"]
-            capture_obj = state["cloned_objects"][obj]
-            capture_mesh = capture_obj.data
-            proxy = state.get("shadow_policy", {}).get("object")
-            if proxy is None:
-                raise RuntimeError("The Eevee shadow proxy could not be created.")
+    try:
+        for chart_index, chart in enumerate(charts, start=1):
+            frame_started = time.perf_counter()
+            frame = _make_chart_frame(
+                obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
+            )
+            stage_timings["chart_frame_seconds"] += time.perf_counter() - frame_started
 
-            # The proxy retains the original opaque source materials for shadows.
-            proxy_mesh = proxy.data
-            # Snapshot before clearing: Blender may clamp polygon material
-            # indices as IDMaterials are removed (the same slot-remap trap
-            # guarded in _instrument_mesh_object).
-            proxy_source_slots = [
-                int(polygon.material_index) // 2
-                for polygon in proxy_mesh.polygons
-            ]
-            proxy_mesh.materials.clear()
-            for material in mesh.materials:
-                proxy_mesh.materials.append(material)
-            for polygon, source_slot in zip(proxy_mesh.polygons, proxy_source_slots):
-                polygon.material_index = min(
-                    source_slot, max(0, len(mesh.materials) - 1)
+            images = []
+            try:
+                chart_setup_started = time.perf_counter()
+                proxy_started = time.perf_counter()
+                proxy_report = _build_eevee_shadow_proxy(
+                    obj, capture_obj, scene, state["meshes"],
+                    excluded_receiver_face_indices=set(chart["polygon_indices"]),
+                )
+                state["shadow_policy"] = proxy_report
+                state["shadow_proxy"] = proxy_report["object"]
+                stage_timings["shadow_proxy_seconds"] += (
+                    time.perf_counter() - proxy_started
                 )
 
-            # In the camera pass, hide every non-receiver BSP face. The proxy
-            # continues to provide real Quake-policy shadows without camera occlusion.
-            camera_hidden = _make_camera_hidden_material(state["materials"])
-            capture_mesh.materials.clear()
-            capture_mesh.materials.append(camera_hidden)
-            target_materials = {}
-            for polygon_index in chart["polygon_indices"]:
-                source_slot = int(mesh.polygons[polygon_index].material_index)
-                if source_slot not in target_materials:
-                    source_material = (
-                        mesh.materials[source_slot]
-                        if 0 <= source_slot < len(mesh.materials) else None
-                    )
-                    if source_material is None:
-                        raise RuntimeError(
-                            f"Receiver face {polygon_index} has no source material."
+                # Preserve the same face-specific shadow policy, but reuse the
+                # copied map scene, lamps, AOV materials, camera and compositor.
+                for light_obj in scene.objects:
+                    if light_obj.type == "LIGHT":
+                        light_obj.hide_render = False
+                _configure_capture_scene(scene, frame, output_dir, chart_index)
+                try:
+                    scene.render.engine = "BLENDER_EEVEE_NEXT"
+                except (TypeError, ValueError):
+                    scene.render.engine = "BLENDER_EEVEE"
+                eevee_settings = getattr(scene, "eevee", None)
+                if eevee_settings is not None and hasattr(eevee_settings, "taa_render_samples"):
+                    eevee_settings.taa_render_samples = max(16, int(render_samples))
+                _setup_camera(scene, frame, state)
+
+                # Only this chart's receiver faces use the live/AOV material.
+                # All other faces stay camera-transparent; the separate proxy
+                # remains the sole source of Quake-policy shadows.
+                target_indices = set(chart["polygon_indices"])
+                capture_mesh.materials.clear()
+                capture_mesh.materials.append(camera_hidden)
+                slot_to_material_index = {}
+                for polygon_index in target_indices:
+                    source_slot = int(mesh.polygons[polygon_index].material_index)
+                    if source_slot not in realtime_material_slots:
+                        source_material = (
+                            mesh.materials[source_slot]
+                            if 0 <= source_slot < len(mesh.materials) else None
                         )
-                    realtime, _info = _make_realtime_material_aov_copy(
-                        source_material, state["materials"]
+                        if source_material is None:
+                            raise RuntimeError(
+                                f"Receiver face {polygon_index} has no source material."
+                            )
+                        realtime, _info = _make_realtime_material_aov_copy(
+                            source_material, state["materials"]
+                        )
+                        realtime_material_slots[source_slot] = realtime
+                    capture_mesh.materials.append(realtime_material_slots[source_slot])
+                    slot_to_material_index[source_slot] = len(capture_mesh.materials) - 1
+                for polygon_index, source_polygon in enumerate(mesh.polygons):
+                    capture_mesh.polygons[polygon_index].material_index = (
+                        slot_to_material_index[int(source_polygon.material_index)]
+                        if polygon_index in target_indices else 0
                     )
-                    target_materials[source_slot] = len(capture_mesh.materials)
-                    capture_mesh.materials.append(realtime)
-                capture_mesh.polygons[polygon_index].material_index = target_materials[source_slot]
 
-            for light_obj in scene.objects:
-                if light_obj.type == "LIGHT":
-                    light_obj.hide_render = False
-
-            _configure_capture_scene(scene, frame, output_dir, chart_index)
-            try:
-                scene.render.engine = "BLENDER_EEVEE_NEXT"
-            except (TypeError, ValueError):
-                scene.render.engine = "BLENDER_EEVEE"
-            eevee_settings = getattr(scene, "eevee", None)
-            if eevee_settings is not None and hasattr(eevee_settings, "taa_render_samples"):
-                eevee_settings.taa_render_samples = max(16, int(render_samples))
-            camera = _setup_camera(scene, frame, state)
-            view_layer = scene.view_layers[0]
-            aov = view_layer.aovs.add()
-            aov.name = AOV_NAME
-            aov.type = "COLOR"
-            compositor, render_layers, output = _make_compositor(scene, view_layer)
-            state["compositor"] = compositor
-            coverage_socket = _make_receiver_coverage_output(
-                compositor, render_layers
-            )
-            stage_timings["chart_setup_seconds"] += (
-                time.perf_counter() - chart_setup_started
-            )
+                stage_timings["chart_setup_seconds"] += (
+                    time.perf_counter() - chart_setup_started
+                )
 
             combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
             combined = _render_pass(
@@ -2549,14 +2597,16 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                     f"{chart_index} (first: {preview}). The production atlas was not modified. "
                     f"Details: Blender Text '{report_name}'."
                 )
-        finally:
-            cleanup_started = time.perf_counter()
-            for image_data in images:
-                _remove_image(image_data)
-            cleanup_capture_scene(state)
-            stage_timings["cleanup_seconds"] += (
-                time.perf_counter() - cleanup_started
-            )
+            finally:
+                cleanup_started = time.perf_counter()
+                for image_data in images:
+                    _remove_image(image_data)
+                cleanup_chart_shadow_proxy(state)
+                stage_timings["cleanup_seconds"] += (
+                    time.perf_counter() - cleanup_started
+                )
+    finally:
+        cleanup_capture_scene(state)
 
     if captured != expected or expected <= 0:
         raise RuntimeError(
