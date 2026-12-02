@@ -1376,3 +1376,32 @@ Recommended incremental optimization sequence:
 - Package and sidebar version: 0.21.36.
 - 0.21.36 CI: run `46804475426`, success; 355 standalone tests; installer artifact `15567819364`.
 - No performance code has been changed in this investigation entry. Any optimization requires a new version, CI, installer ZIP and Blender 5.3 runtime benchmark before being called successful.
+
+## 2026-12-02 — Small-map Eevee/Cycles timing comparison
+
+### User-supplied diagnostic: spottest02-compile.bsp
+
+The user clarified that the >30-minute bake currently running is E1M1, and supplied an older/smaller test-map diagnostic for `spottest02-compile.bsp`.
+
+The diagnostic sections report:
+
+- After the section labelled Eevee bake: successful-bake total time **3.18 s**, Cycles operator time not recorded; workload **3,275 samples**, **36 receiver faces**, device/diffuse-bounce/atlas fields not recorded.
+- After the Cycles bake: successful-bake total time **2.80 s**, Cycles operator time **2.07 s**; workload **4,096 samples**, GPU, 2 diffuse bounces, 512px atlas, 51 total mesh faces and 36 receiver faces.
+- On the displayed totals, Eevee is about 14% slower than Cycles (3.18 s versus 2.80 s) on this small test. This is encouraging near-parity evidence, but it is not an apples-to-apples benchmark: workload fields differ and the report does not include add-on version or chart count.
+
+### Diagnostic caveat requiring follow-up
+
+The same report says every required `qss_lm_*` / BSP face attribute has zero entries for 51 mesh faces and classifies the lightmap face attributes as missing/stale. Current `eevee_lightmap_bake.collect_world_charts()` rejects a bake when these chart attributes are absent or have lengths different from the polygon count. The report therefore appears internally inconsistent with a successful bake by the current world-chart backend, or the successful timing/workload fields may be stale from an earlier bake/build. Do not treat 3.18 s as a definitive 0.21.36 backend measurement until the add-on version and bake metadata are confirmed.
+
+### Performance implication
+
+The small-map total suggests the Eevee backend is not inherently orders of magnitude slower on every input. E1M1's >30-minute runtime is more likely to be driven by scale and/or chart-count-dependent overhead. This is consistent with the current source, which groups receiver faces into world charts using model, atlas rectangle, world projection basis and chart dimensions, then creates a fresh capture scene and shadow proxy and performs two render-to-EXR/reload passes for every chart.
+
+The current diagnostics store `qss_last_bake_charts` and `qss_last_bake_eevee_seconds` on successful Eevee bakes, but `_qss_diagnostics_text()` does not print either field. Add chart count and explicit Eevee backend timing to diagnostic output, together with per-stage/per-chart timings, before making performance changes.
+
+### Next performance work
+
+1. Confirm the exact add-on version used for the spottest02 timings and whether its face/chart attributes were valid at bake time.
+2. Collect E1M1's actual world-chart count and time breakdown. Compare chart count, receiver faces and luxels with spottest02.
+3. Prioritize a verified single-render capture of Combined plus receiver AOV, bulk EXR pixel extraction, and then capture-scene/shadow-proxy reuse.
+4. Benchmark identical map scope and settings. Preserve the current coverage normalization and fail-closed atlas transaction.
