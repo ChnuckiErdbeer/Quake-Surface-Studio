@@ -1405,3 +1405,57 @@ The current diagnostics store `qss_last_bake_charts` and `qss_last_bake_eevee_se
 2. Collect E1M1's actual world-chart count and time breakdown. Compare chart count, receiver faces and luxels with spottest02.
 3. Prioritize a verified single-render capture of Combined plus receiver AOV, bulk EXR pixel extraction, and then capture-scene/shadow-proxy reuse.
 4. Benchmark identical map scope and settings. Preserve the current coverage normalization and fail-closed atlas transaction.
+
+## 2026-12-02 — SLOPGATE 0.21.38 persistent Eevee capture candidate
+
+### Engineering changes
+
+Work was done on isolated branch `perf/eevee-chart-capture`, based on the active Eevee development branch after its 0.21.36 handoff update. The active branch `feature/eevee-chart-lightmap-bake` was not modified.
+
+The 0.21.38 candidate includes two performance changes:
+
+1. **One render per chart instead of two.**
+   - The existing Combined image and receiver AOV are produced by one Eevee render.
+   - The compositor's Set Alpha node uses `REPLACE_ALPHA` to store the receiver AOV red channel in straight OpenEXR alpha; Combined RGB remains unpremultiplied and is still normalized by the measured coverage.
+   - The EXR is loaded once and `Image.pixels.foreach_get()` bulk-copies its pixel buffer. Luxel sampling then uses normal Python indexing with the same nearest-pixel rounding.
+   - Failure-only visibility/visibility-AOV diagnostics remain separate and still execute only after a failed coverage check.
+
+2. **Reuse the capture scene across charts.**
+   - The copied map scene, object data, imported lights, compositor, receiver AOV and camera are created once per bake and reused across the entire chart loop.
+   - Per chart, the receiver material assignments and filtered shadow proxy are updated.
+   - The shadow proxy is still rebuilt for each chart and excludes that chart's receiver faces. Its surface-shadow flags and material indices are taken from the original BSP mesh/material slots, not the capture mesh's per-chart material remapping. This preserves current Quake shadow policy and avoids turning the optimization into an unverified shadow shortcut.
+   - The chart proxy is destroyed after each chart; the persistent capture scene is destroyed after the bake.
+
+Successful Eevee diagnostics now include chart count, backend elapsed time and per-stage durations: chart frame, one-time scene/compositor setup, chart-specific shadow proxy, chart material setup, render/write, EXR load, pixel readback, sample/atlas work and cleanup.
+
+### Automated verification and installer
+
+- Add-on version: **0.21.38**.
+- Isolated branch: `perf/eevee-chart-capture`.
+- Exact source commit used by the installer workflow: `e5636ca2f63e6c527afa5cc8b4e02b31c898b4ee`.
+- QSS Python workflow run `46815270494`: success. Python compilation passed; **363 standalone tests passed**; package-version read, package assembly and installer upload passed.
+- Installer: `Quake-Surface-Studio-v0.21.38-Blender-Install`, artifact ID `15573155956`, 379,540 bytes, SHA-256 `f4bbb060d89e56a6cfd0bf1ad233b4ab051d0e62caf3b1b2441ab4d88a809f6e`.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46815270494/artifacts/15573155956
+- Downloaded ZIP integrity verified locally: 59 entries, no corrupt member, install root `quake_surface_studio/__init__.py`, manifest version 0.21.38.
+- The sidebar/internal `ADDON_VERSION` and package manifest both report 0.21.38.
+- CI verifies Python compilation, standalone tests and package assembly; it does not run Blender's compositor or Eevee renderer.
+
+### Required Blender 5.3 runtime validation
+
+Install 0.21.38 and run the same full-map E1M1 Eevee bake on the same machine and settings used for the >30-minute 0.21.36 bake.
+
+Record:
+- total wall-clock bake duration;
+- number of charts, receiver faces and captured/expected luxels;
+- per-stage durations from the new diagnostic report;
+- whether RGB and receiver coverage alpha are correct at fractional-coverage edges;
+- visual lightmap parity and shadow behaviour against the existing 0.21.36 output.
+
+Acceptance requirements:
+- full-map bake completes with all geometry-valid luxels captured;
+- coverage floor remains 1/16, with no samples skipped/fabricated;
+- no self-shadowing or Quake surface-shadow policy regressions;
+- production atlas is committed only after complete validation;
+- Cycles and Quake Direct paths remain unchanged.
+
+A specific speedup or a sub-3:30 result is **not yet claimed**. The first Blender 5.3 run must validate both the compositor alpha path and persistent scene/shadow-proxy lifecycle. If it fails, keep 0.21.36 available as the known diagnostic fallback and use the new stage timings to isolate the problem.
