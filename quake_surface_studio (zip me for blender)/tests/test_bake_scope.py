@@ -398,6 +398,68 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
         self.assertIn('set_alpha.mode = "REPLACE_ALPHA"', source)
         self.assertIn("CompositorNodeSeparateColor", source)
 
+    def test_eevee_capture_scene_is_cloned_once_outside_chart_loop(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        parent = {}
+        for node in ast.walk(bake_function):
+            for child in ast.iter_child_nodes(node):
+                parent[child] = node
+
+        def is_inside_loop(node):
+            current = parent.get(node)
+            while current is not None and current is not bake_function:
+                if isinstance(current, (ast.For, ast.AsyncFor, ast.While)):
+                    return True
+                current = parent.get(current)
+            return False
+
+        clone_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_clone_map_to_capture_scene"
+        ]
+        self.assertEqual(len(clone_calls), 1)
+        self.assertFalse(is_inside_loop(clone_calls[0]))
+
+        proxy_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_build_eevee_shadow_proxy"
+        ]
+        self.assertEqual(len(proxy_calls), 1)
+        self.assertTrue(is_inside_loop(proxy_calls[0]))
+
+        cleanup_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "cleanup_chart_shadow_proxy"
+        ]
+        self.assertEqual(len(cleanup_calls), 1)
+        self.assertTrue(is_inside_loop(cleanup_calls[0]))
+
+    def test_eevee_capture_scene_reuses_compositor_and_camera(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        calls = [
+            node.func.id for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        self.assertEqual(calls.count("_make_compositor"), 1)
+        self.assertEqual(calls.count("_make_receiver_coverage_output"), 1)
+        self.assertEqual(calls.count("_setup_camera"), 1)
+
     def test_eevee_capture_bulk_reads_image_pixels(self):
         module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
         tree = ast.parse(module_path.read_text(encoding="utf-8"))
