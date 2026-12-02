@@ -15,7 +15,7 @@ The archive filename and some historic headings contain the old spelling “Slip
 
 - Product: **SLOPGATE**, a Blender add-on and workflow for Quake BSP map import, texture editing/painting, lighting, map inspection and export.
 - Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
-- Current active Eevee development branch: feature/eevee-chart-lightmap-bake (latest inspected add-on version 0.21.32). Other branches contain older or separate work; inspect branch head and manifest rather than relying on a branch name.
+- Current active Eevee development branch: feature/eevee-chart-lightmap-bake (latest inspected add-on version 0.21.33; verified build source commit 8079f141593c57b8ba27299fd89ad025049a49aa). Other branches contain older or separate work; inspect branch head and manifest rather than relying on a branch name.
 - Target interactive environment: Blender 5.3 on Linux.
 - Target map format: Quake 1 BSP29. Target engines include Ironwail and the Quake 2021 rerelease; validate each independently.
 - The add-on's package folder and internal identifiers still use quake_surface_studio / QSS for compatibility. Do not perform a partial global rename. New user-visible branding, log entries and new code labels should use SLOPGATE.
