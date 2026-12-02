@@ -1534,7 +1534,12 @@ Upstream API references:
 - Branch remains isolated at `perf/eevee-chart-capture`; the active `feature/eevee-chart-lightmap-bake` branch is untouched.
 - `addon.py::ADDON_VERSION` and `__init__.py::bl_info["version"]` are bumped together to 0.21.40.
 - The source-contract test now requires two Separate Color nodes and one RGB Combine Color node, checks Combined RGB and receiver coverage wiring, and rejects any Set Alpha use in the helper.
-- CI, package assembly and installer checks are pending for this change.
+- Final branch head: `77f7444a223971d9b31faf7bf49081caba05cd70` (includes the corrected source-contract node/link count).
+- QSS Python push workflow run `46824194264` (#1397): success. Python compilation passed; **363 standalone tests passed**; package-version read, package assembly and installer upload passed.
+- Draft PR workflow run `46824201410` (#1398): success on the same commit.
+- Installer artifact: `Quake-Surface-Studio-v0.21.40-Blender-Install`, artifact ID `15576372353`, **380,642 bytes**.
+- SHA-256: `ea912c396e3b8096f3389e04106c35ad8afec7f2b87c089331a4b6bc2bbe60c1`.
+- Downloaded ZIP integrity verified locally: **59 entries**, no corrupt members, correct install root `quake_surface_studio/__init__.py`, `bl_info` version 0.21.40 and `addon.py::ADDON_VERSION` 0.21.40. The packaged helper contains two Separate Color nodes and one Combine Color node, with no Set Alpha use.
 - The current container does not have Blender installed, so no 5.3 compositor render can be claimed from local execution.
 
 ### Required Blender 5.3 runtime acceptance
