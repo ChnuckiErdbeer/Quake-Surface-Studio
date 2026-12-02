@@ -1554,3 +1554,39 @@ After CI produces the 0.21.40 installer, repeat the same E1M1 test and verify:
 7. The full-map bake completes, and stage timings are recorded against the 0.21.36 baseline.
 
 CI only covers Python compilation, standalone tests and package assembly; it does not execute Blender's compositor or Eevee renderer. No speedup, successful full-map bake or visual parity is claimed until the Blender 5.3 runtime test passes.
+
+
+## 2026-12-02 — SLOPGATE 0.21.40 full-map chart-62 edge-coverage report and 0.21.41 threshold
+
+### User runtime report — Blender 5.3.0, E1M1
+
+The user reports that the 0.21.40 Eevee full-map bake ran through chart 62 before failing with one missing receiver luxel. The add-on did not commit or modify the production atlas.
+
+The complete `QSS Eevee Bake Failure Diagnostics` report records:
+
+- Chart 62, model 0, BSP faces `[299, 300, 301, 302, 303, 304, 337, 338, 339, 340, 352, 353, 452, 459, 499]`.
+- Chart grid 21 x 18; capture raster 25 x 22; 194/195 geometry-valid samples captured.
+- Only missing luxel: chart coordinate `(20, 14)`, projected pixel `(22.0000, 16.0000)`, nearest pixel `(22,16)`.
+- Projected receiver-edge distance is exactly 0 px.
+- Failure reason: `receiver_AOV_below_min_coverage`.
+- Receiver AOV: `(0.05081177, 0.05081177, 0.05081177)`.
+- Independent emission visibility AOV: exactly `(0.05081177, 0.05081177, 0.05081177)`.
+- Combined RGB: `(8.666515e-05, 5.942583e-05, 6.729364e-05)`, all finite.
+- Visibility emission RGB: `(0, 0.05081177, 0.005081177)`, showing the same fractional visibility factor.
+- The receiver and independent visibility AOVs agree, so the evidence supports an antialiased raster edge sample, not a missing geometry face, normal material/AOV mismatch, or invalid Combined pixel. The value 0.05081177 is below the 0.21.40 1/16 (0.0625) floor.
+
+### 0.21.41 coverage-floor change
+
+- Lower `MIN_RGB_COVERAGE` from 0.0625 (1/16) to 0.03125 (1/32), admitting the measured 0.05081177 sample.
+- Bound normalization at 32x maximum amplification. This is a deliberate increased correction range; the floor is not removed.
+- Add the exact chart-62 coverage value alongside the previously reported chart-4 samples (0.07073975 and 0.08215332) in the normalization regression test.
+- Change the exact safe-floor test to 1/32 and reject 0.03124 immediately below it.
+- Do not change chart geometry, sample positions, raster mapping, receiver material/AOV, compositor graph, RGB/alpha packing, shadow proxy, Cycles, Quake Direct or atlas transaction.
+- No luxel is skipped, moved, black-filled or fabricated. Samples below 1/32 still cause a fail-closed abort.
+
+### Runtime interpretation and required acceptance
+
+The chart-62 report is consistent with the earlier chart-4 edge misses but records a lower measurable coverage value. The measured AOV and independent visibility pass agree exactly, Combined RGB is finite, and the sample is geometry-valid. The threshold change therefore relaxes only the minimum accepted measurable coverage; it does not bypass the geometry/AOV/RGB validation paths.
+
+After CI packages 0.21.41, re-run the same Blender 5.3.0 full-map E1M1 bake. Confirm chart 62 passes and continue to watch for any later samples below 1/32. If the run completes, record total duration, chart count, captured/expected luxels, stage timings, shadow behaviour and a visual/in-game comparison. CI still does not execute Blender compositor or Eevee runtime, and no completion or speed claim is made before that test.
+

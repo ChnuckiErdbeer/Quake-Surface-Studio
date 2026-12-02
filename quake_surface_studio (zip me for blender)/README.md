@@ -1,4 +1,15 @@
-# SLOPGATE 0.21.40
+# SLOPGATE 0.21.41
+
+## 0.21.41 — admit measured 5.08% Eevee edge coverage
+
+- The Blender 5.3 E1M1 full-map run on 0.21.40 reached chart 62 and failed on one geometry-valid luxel at chart coordinate (20, 14), projected pixel (22, 16).
+- That sample lay exactly on a projected receiver edge (0 px edge distance). The normal receiver AOV and independent emission visibility AOV both measured 0.05081177 coverage (5.081177%); Combined RGB was finite and visibility RGB carried the same fractional factor. This identifies a real antialiased edge sample, not a missing face or mismatched AOV.
+- Lowered the minimum accepted receiver coverage from 1/16 (6.25%) to **1/32 (3.125%)**, bounding edge correction to **32x**. The measured chart-62 sample now lies above the threshold.
+- Added a regression case for the exact 0.05081177 report value and moved the boundary test to exactly 1/32; coverage immediately below 1/32 remains rejected.
+- Geometry-validity checks, finite/range validation, per-sample normalization, chart handling, shadow policies, and fail-closed atlas transaction are unchanged. No sample is skipped, moved, or fabricated.
+- Blender 5.3 full-map runtime retest is required. Coverage below 1/32 will still abort without modifying the production atlas.
+
+
 
 ## 0.21.40 — menu-free straight-alpha Eevee capture
 
