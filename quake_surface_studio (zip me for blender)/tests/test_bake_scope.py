@@ -393,10 +393,11 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
             for node in ast.walk(coverage_builder)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         ]
-        self.assertEqual(node_names.count("new"), 4)
         source = module_path.read_text(encoding="utf-8")
         builder_source = ast.get_source_segment(source, coverage_builder)
         self.assertIsNotNone(builder_source)
+        self.assertEqual(builder_source.count("tree.nodes.new("), 3)
+        self.assertEqual(builder_source.count("tree.links.new("), 4)
         self.assertEqual(
             builder_source.count('tree.nodes.new("CompositorNodeSeparateColor")'), 2
         )
