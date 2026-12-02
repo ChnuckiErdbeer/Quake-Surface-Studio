@@ -1459,3 +1459,46 @@ Acceptance requirements:
 - Cycles and Quake Direct paths remain unchanged.
 
 A specific speedup or a sub-3:30 result is **not yet claimed**. The first Blender 5.3 run must validate both the compositor alpha path and persistent scene/shadow-proxy lifecycle. If it fails, keep 0.21.36 available as the known diagnostic fallback and use the new stage timings to isolate the problem.
+
+## 2026-12-02 — SLOPGATE 0.21.38 Set Alpha API failure and 0.21.39 correction
+
+### User runtime report
+
+The first Blender 5.3 run of 0.21.38 aborted immediately with:
+
+`Eevee bake failed; the atlas was not committed: 'CompositorNodeSetAlpha' object has no attribute 'mode'`
+
+The production atlas remained untouched because the failure occurred during disposable capture-scene/compositor setup, before any atlas commit.
+
+### Root cause and correction
+
+Blender 5.3's Set Alpha compositor node exposes the operation selector as a `Type` input socket, not `CompositorNodeSetAlpha.mode`. The 5.3 manual describes this socket and its Replace Alpha / Apply Mask operations. Replace Alpha is required because the Eevee backend carries receiver coverage in straight RGBA alpha while preserving Combined RGB unpremultiplied.
+
+0.21.39 corrects `_make_receiver_coverage_output()`:
+- Prefer `set_alpha.inputs.get("Type").default_value = "REPLACE_ALPHA"` when the Type socket exists (Blender 5.x interface).
+- Retain a guarded `set_alpha.mode = "REPLACE_ALPHA"` fallback only for older compositor APIs that expose the legacy property.
+- Raise a clear setup error if neither interface is exposed.
+- Update the standalone source-contract test to require the Blender 5.x Type-socket route and ensure the legacy setter is not used in that branch.
+
+### 0.21.39 build verification
+
+- Version: **0.21.39**; package manifest and `addon.py::ADDON_VERSION` agree.
+- Branch: `perf/eevee-chart-capture`; PR #8 remains draft and targets `feature/eevee-chart-lightmap-bake`.
+- API fix source commit: `91e3993f8a2a319c7850f85ee637635bb0cf131e`.
+- Final code/version commit used by CI: `c79e9d4b848ed549feb65502b6187c41883e5ec5`; current branch head also contains the subsequent README update `0dc0d9cc288e008e9d0640b174693713d11e9724`.
+- CI run `46822352999`: success; Python compilation passed; **363 standalone tests passed**; package assembly and installer upload passed.
+- Installer artifact: `Quake-Surface-Studio-v0.21.39-Blender-Install`, artifact ID `15576535740`, 380,218 bytes.
+- SHA-256: `88a059c75fa1d827840ef2545d1b61899abaa2d052976fcf7d64ed8947f437f1`.
+- The downloaded ZIP was inspected: 59 entries, no corrupt members, correct install root `quake_surface_studio/__init__.py`, package version 0.21.39 and add-on version 0.21.39.
+
+### Required next runtime test
+
+Install 0.21.39 in Blender 5.3 and retry the same E1M1 bake. Confirm:
+1. Set Alpha node construction succeeds.
+2. The Type socket accepts `REPLACE_ALPHA` at runtime.
+3. The captured OpenEXR has four channels and alpha contains the receiver AOV coverage, including fractional edge samples.
+4. Combined RGB remains unpremultiplied and coverage normalization restores the existing expected luxel values.
+5. The persistent chart scene / per-chart shadow proxy lifecycle produces complete coverage with no self-shadow or surface-policy regression.
+6. Review the new per-stage timings and compare total time against the 0.21.36 E1M1 baseline.
+
+CI only validates syntax, standalone logic/contracts and package assembly; it does not execute Blender 5.3 compositor nodes or Eevee rendering. No claim is made yet that 0.21.39 completes the bake or improves the measured E1M1 runtime.
