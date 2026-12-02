@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 
 
-MIN_RGB_COVERAGE = 0.125
+# Bound edge-coverage reconstruction to at most 16x amplification.
+MIN_RGB_COVERAGE = 0.0625
 
 
 def normalize_coverage_rgb(rgb, coverage, *, minimum_coverage=MIN_RGB_COVERAGE):
@@ -18,8 +19,8 @@ def normalize_coverage_rgb(rgb, coverage, *, minimum_coverage=MIN_RGB_COVERAGE):
     Eevee's Combined pass and a constant-white receiver AOV are both antialiased
     at polygon edges. The RGB value therefore contains the same fractional
     coverage as the AOV. Dividing by that coverage reconstructs the surface
-    value at a geometry-valid luxel centre. Very small coverage is rejected
-    rather than amplified into an unstable colour.
+    value at a geometry-valid luxel centre. Coverage below 1/16 is rejected,
+    bounding the correction to at most 16x instead of amplifying near-empty pixels.
     """
     if len(rgb) != 3:
         raise ValueError("A coverage-corrected RGB sample must contain three channels.")

@@ -1,4 +1,13 @@
-# SLOPGATE 0.21.35
+# SLOPGATE 0.21.36
+
+## 0.21.36 — support low but measurable Eevee chart-corner coverage
+
+- The first full-map Blender 5.3.0 test on 0.21.35 reached chart 4 (57 x 36 grid; 335 geometry-valid luxels) and captured 333. The only two misses were opposite top corners, both exactly on a projected receiver edge.
+- The receiver AOV and independent unlit visibility AOV agreed at both samples (0.08215332 and 0.07073975); the Combined values were finite and carried the same antialias coverage factor. This confirms the rejection came from the 0.21.34 minimum-coverage floor, not missing geometry or a broken AOV path.
+- Lowered the minimum accepted receiver coverage from 0.125 to **0.0625 (1/16)**. This admits the two measured samples and caps correction at **16x**. The Combined RGB is still divided by the measured coverage; geometry-valid membership, AOV channel agreement, finite/range checks and fail-closed atlas validation remain required.
+- Coverage below 1/16 still cancels the chart and leaves the production atlas untouched. No sample is moved, skipped, black-filled or fabricated. Cycles, Quake Direct and the chart basis remain unchanged.
+- Added regression tests using the two exact coverage values from the user's Blender 5.3 report, the 1/16 lower boundary and rejection immediately below it.
+- Blender 5.3 full-map retest is pending. CI does not execute Eevee rendering.
 
 ## 0.21.35 — canonical plane orientation for Eevee chart collection
 

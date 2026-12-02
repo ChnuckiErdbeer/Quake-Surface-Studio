@@ -15,7 +15,7 @@ The archive filename and some historic headings contain the old spelling “Slip
 
 - Product: **SLOPGATE**, a Blender add-on and workflow for Quake BSP map import, texture editing/painting, lighting, map inspection and export.
 - Repository: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio
-- Current active Eevee development branch: feature/eevee-chart-lightmap-bake (latest inspected add-on version 0.21.33; verified build source commit 8079f141593c57b8ba27299fd89ad025049a49aa). Other branches contain older or separate work; inspect branch head and manifest rather than relying on a branch name.
+- Current active Eevee development branch: feature/eevee-chart-lightmap-bake (latest inspected add-on version 0.21.36; code-build source commit to be recorded after CI). Other branches contain older or separate work; inspect branch head and manifest rather than relying on a branch name.
 - Target interactive environment: Blender 5.3 on Linux.
 - Target map format: Quake 1 BSP29. Target engines include Ironwail and the Quake 2021 rerelease; validate each independently.
 - The add-on's package folder and internal identifiers still use quake_surface_studio / QSS for compatibility. Do not perform a partial global rename. New user-visible branding, log entries and new code labels should use SLOPGATE.
@@ -1303,3 +1303,31 @@ The production atlas remained unmodified.
 ### Verification status
 
 This is a code-level root cause supported by direct comparison of import-time chart generation and bake-time chart collection. The 0.21.34 Blender 5.3 chart-coverage pass (70/70 on one E1M1 chart) remains valid. The 0.21.35 full-map bake must be runtime-tested to confirm all E1M1 charts are collected and captured successfully. CI validates only compilation, standalone tests and package packaging; it does not run Eevee.
+
+## 2026-12-02 — SLOPGATE 0.21.36 low-coverage chart-corner correction
+
+### 0.21.35 full-map Blender 5.3.0 test report
+
+The user installed 0.21.35 in a fresh Blender project, imported E1M1, selected Eevee preview and Eevee bake, left Only Selected Faces unchecked, and started a full-map bake. The prior 0.21.35 right-handed chart-basis error did not recur; capture progressed through the full-map chart set to chart 4.
+
+The failure report identifies chart 4 (model 0; BSP faces 1045–1052, 3409–3415, 3459, 3471–3472, 3524–3525, 3533–3534, 3566–3570, 5144–5148), grid 57 x 36, capture raster 61 x 40. It expected 335 geometry-valid samples and captured 333; only two were missing:
+
+- chart (0,35), coverage/AOV = 0.08215332;
+- chart (56,35), coverage/AOV = 0.07073975.
+
+Both samples are at opposite top corners of the chart, with projected edge distance zero. The normal receiver AOV and independent unlit visibility AOV report the same fractional values. The Combined RGB samples are finite, and the visibility emission RGB carries the same fractional factor as the AOV. This is consistent with the previously diagnosed Eevee raster antialiasing, not a basis, material/AOV, visibility or render-buffer failure.
+
+### 0.21.36 correction
+
+- The 0.21.34 coverage normalizer initially used a conservative minimum coverage of 0.125 (maximum 8x correction). This admitted the previously observed approximately 25%-covered corners but rejected the two measured chart-4 samples at 7.07% and 8.22%.
+- Lowered the floor to 0.0625 (1/16), bounding normalization to at most 16x. The exact two measured coverage values are above this floor.
+- All existing checks remain: sample must be geometry-valid; receiver coverage must be finite, in range and channel-consistent; Combined RGB must be finite; normalized RGB is derived from the same measured coverage; any sample below 1/16 still cancels the bake and preserves the production atlas.
+- No luxel positions, chart dimensions, chart basis, guard size, Cycles behavior or Quake Direct behavior are changed. No samples are skipped, fabricated, black-filled or moved.
+- Added two standalone regression tests for the exact Blender-reported coverage values and the exact 1/16 lower boundary; the existing below-floor rejection test now exercises 0.0624.
+- **Runtime status:** code change requires a new Blender 5.3 full-map retest. The 0.21.35 run established that full-map chart collection progressed beyond the previous basis error, but chart 4 still stopped the transactional bake. CI does not execute Eevee.
+
+### Build record
+
+- Add-on version: 0.21.36.
+- Branch: feature/eevee-chart-lightmap-bake.
+- Exact source commit, CI run, test count, artifact ID, artifact size and SHA-256: append after the new workflow completes. The artifact from 0.21.35 is not an installer for this change.

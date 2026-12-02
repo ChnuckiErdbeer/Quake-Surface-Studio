@@ -283,9 +283,25 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
         result = bake_scope.normalize_coverage_rgb((0.5, 0.25, 0.75), 1.0005)
         self.assertEqual(result, (0.5, 0.25, 0.75))
 
+    def test_accepts_low_corner_coverages_reported_by_blender_53(self):
+        # Full-map chart 4 reported these measured AOV coverages at two
+        # geometry-valid corner luxels. Combined RGB carried the same factor.
+        for coverage in (0.07073975, 0.08215332):
+            with self.subTest(coverage=coverage):
+                surface_rgb = (0.02, 0.012, 0.006)
+                covered_rgb = tuple(channel * coverage for channel in surface_rgb)
+                result = bake_scope.normalize_coverage_rgb(covered_rgb, coverage)
+                for actual, expected in zip(result, surface_rgb):
+                    self.assertAlmostEqual(actual, expected, places=9)
+
+    def test_accepts_exact_safe_floor_with_maximum_sixteen_x_correction(self):
+        result = bake_scope.normalize_coverage_rgb((0.00625, 0.003125, 0.00125), 0.0625)
+        for actual, expected in zip(result, (0.1, 0.05, 0.02)):
+            self.assertAlmostEqual(actual, expected, places=9)
+
     def test_rejects_coverage_below_safe_floor(self):
         with self.assertRaisesRegex(ValueError, "below the safe minimum"):
-            bake_scope.normalize_coverage_rgb((0.1, 0.2, 0.3), 0.1249)
+            bake_scope.normalize_coverage_rgb((0.1, 0.2, 0.3), 0.0624)
 
     def test_rejects_zero_negative_and_nonfinite_coverage(self):
         for coverage in (0.0, -0.1, float("nan"), float("inf"), 1.01):
