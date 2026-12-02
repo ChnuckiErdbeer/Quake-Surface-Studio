@@ -1,4 +1,12 @@
-# SLOPGATE 0.21.38
+# SLOPGATE 0.21.39
+
+## 0.21.39 — Blender 5.3 Set Alpha menu-socket compatibility
+
+- Fixed the 0.21.38 startup failure where the Eevee chart compositor attempted to set `CompositorNodeSetAlpha.mode`. In Blender 5.3, the Set Alpha operation is exposed through its `Type` input socket; the backend now sets that socket's default value to `REPLACE_ALPHA`.
+- Retains a guarded legacy `mode` fallback only when a Blender version does not expose the `Type` socket.
+- Replaced the source-contract assertion that encoded the incorrect API with a regression check for the Blender 5.x Type-socket route.
+- Blender 5.3 runtime rendering remains required to validate straight-alpha EXR output and E1M1 bake completion. This fix addresses the reported node-property exception; it does not yet prove the compositor output is numerically correct.
+
 
 ## 0.21.38 — persistent Eevee chart capture
 
