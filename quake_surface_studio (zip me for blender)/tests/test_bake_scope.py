@@ -256,5 +256,72 @@ class AtlasGutterDilationTests(unittest.TestCase):
 
 
 
+class ReceiverCoverageNormalizationTests(unittest.TestCase):
+    def test_full_coverage_preserves_rgb(self):
+        self.assertEqual(
+            bake_scope.normalize_coverage_rgb((0.2, 0.4, 0.8), 1.0),
+            (0.2, 0.4, 0.8),
+        )
+
+    def test_half_coverage_restores_unpremultiplied_rgb(self):
+        result = bake_scope.normalize_coverage_rgb((0.01, 0.006, 0.003), 0.5)
+        for actual, expected in zip(result, (0.02, 0.012, 0.006)):
+            self.assertAlmostEqual(actual, expected, places=9)
+
+    def test_quarter_coverage_restores_corner_sample(self):
+        result = bake_scope.normalize_coverage_rgb((0.0025, 0.005, 0.0075), 0.25)
+        for actual, expected in zip(result, (0.01, 0.02, 0.03)):
+            self.assertAlmostEqual(actual, expected, places=9)
+
+    def test_coverage_correction_preserves_hdr_values(self):
+        self.assertEqual(
+            bake_scope.normalize_coverage_rgb((2.0, 0.5, 4.0), 0.25),
+            (8.0, 2.0, 16.0),
+        )
+
+    def test_tiny_coverage_overshoot_is_clamped(self):
+        result = bake_scope.normalize_coverage_rgb((0.5, 0.25, 0.75), 1.0005)
+        self.assertEqual(result, (0.5, 0.25, 0.75))
+
+    def test_rejects_coverage_below_safe_floor(self):
+        with self.assertRaisesRegex(ValueError, "below the safe minimum"):
+            bake_scope.normalize_coverage_rgb((0.1, 0.2, 0.3), 0.1249)
+
+    def test_rejects_zero_negative_and_nonfinite_coverage(self):
+        for coverage in (0.0, -0.1, float("nan"), float("inf"), 1.01):
+            with self.subTest(coverage=coverage):
+                with self.assertRaises(ValueError):
+                    bake_scope.normalize_coverage_rgb((0.1, 0.2, 0.3), coverage)
+
+    def test_rejects_nonfinite_or_malformed_rgb(self):
+        for rgb in (
+            (0.1, float("nan"), 0.3),
+            (0.1, 0.2, float("inf")),
+            (0.1, 0.2),
+        ):
+            with self.subTest(rgb=rgb):
+                with self.assertRaises(ValueError):
+                    bake_scope.normalize_coverage_rgb(rgb, 0.5)
+
+    def test_eevee_chart_capture_calls_coverage_normalizer(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "normalize_coverage_rgb"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "bake_scope"
+        ]
+        self.assertEqual(len(calls), 1)
+
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

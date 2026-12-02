@@ -17,7 +17,7 @@ import time
 import bpy
 from mathutils import Matrix, Vector
 
-from . import bsp, lightmap_export, surface_policy
+from . import bake_scope, bsp, lightmap_export, surface_policy
 
 import bmesh
 
@@ -2235,6 +2235,7 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
 
     output_dir = tempfile.mkdtemp(prefix="qss_eevee_lightmap_bake_")
     captured = 0
+    coverage_corrected_luxels = 0
     expected = 0
     start = time.perf_counter()
     for chart_index, chart in enumerate(charts, start=1):
@@ -2349,12 +2350,24 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                         reasons.append("receiver_AOV_out_of_bounds")
                     elif not all(math.isfinite(value) for value in mask_rgb):
                         reasons.append("receiver_AOV_non_finite")
-                    elif mask_rgb[0] < 0.5:
-                        reasons.append("receiver_AOV_below_0.5")
+                    elif mask_rgb[0] < bake_scope.MIN_RGB_COVERAGE:
+                        reasons.append("receiver_AOV_below_min_coverage")
+                    elif mask_rgb[0] > 1.001:
+                        reasons.append("receiver_AOV_above_unit_coverage")
+                    elif max(mask_rgb) - min(mask_rgb) > 1e-3:
+                        reasons.append("receiver_AOV_channels_disagree")
                     if rgb is None:
                         reasons.append("Combined_out_of_bounds")
                     elif not all(math.isfinite(value) for value in rgb):
                         reasons.append("Combined_non_finite")
+                    if not reasons:
+                        try:
+                            # Both Combined RGB and the constant-white receiver
+                            # AOV carry Eevee's raster edge coverage. Remove that
+                            # shared factor before writing the exact Quake luxel.
+                            rgb = bake_scope.normalize_coverage_rgb(rgb, mask_rgb[0])
+                        except ValueError:
+                            reasons.append("receiver_coverage_invalid")
                     if reasons:
                         missing_samples.append((sx, sy))
                         edge_distance = min(
@@ -2396,6 +2409,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                             atlas[offset + 2] = rgb[2]
                             atlas[offset + 3] = 1.0
                     captured += 1
+                    if mask_rgb[0] < 1.0 - 1e-6:
+                        coverage_corrected_luxels += 1
             if missing_samples:
                 visibility_image = None
                 visibility_aov = None
@@ -2451,6 +2466,7 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         "receiver_faces": sorted(chart_faces),
         "captured_luxels": captured,
         "expected_luxels": expected,
+        "coverage_corrected_luxels": coverage_corrected_luxels,
         "charts": len(charts),
         "duration": max(0.0, time.perf_counter() - start),
         "output_dir": output_dir,

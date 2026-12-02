@@ -1217,3 +1217,30 @@ Interpretation:
 - receiver AOV tagged but Combined unavailable or non-finite: investigate render-buffer access/value handling.
 
 Do not change the AOV threshold, point-in-polygon epsilon, guard band, sample spacing or atlas commit behavior until the actual per-sample values have been reviewed. Do not black-fill or discard receiver samples. Preserve the fail-closed atlas transaction.
+
+
+## 2026-12-02 — SLOPGATE 0.21.34 Eevee edge-coverage correction
+
+### New Blender 5.3 diagnostic evidence
+
+The user supplied the complete **QSS Eevee Bake Failure Diagnostics** report for chart 1 of `e1m1.bsp`:
+
+- Chart 1 contains BSP faces 6093 and 6094; the chart grid is 7 x 10 and the capture raster is 11 x 14.
+- 53 of 70 geometry-valid luxels were accepted. All 17 missing samples lie exactly on projected receiver polygon boundaries (`edge_distance_px` is zero or floating-point noise).
+- The missing samples form the perimeter rows/columns: the left boundary and bottom boundary, including chart corners.
+- Both the normal receiver AOV and the independent unlit visibility AOV report the same fractional values. Edges are approximately 0.48–0.49 covered; corners are approximately 0.24–0.26 covered.
+- The unlit diagnostic emission RGB is scaled by the same fraction (for example green emission 1.0 produces visibility green 0.4929199 at a 0.4929199 coverage AOV). This is direct evidence that raster antialiasing attenuates Combined RGB by the receiver coverage when the rest of the capture background is black.
+- This is not a missing material AOV, missing geometry or non-finite Combined-buffer problem. The original boundary-inclusive geometry test is doing what it was designed to do; the old 0.5 AOV cutoff incorrectly rejected valid partially covered pixel centres.
+
+### 0.21.34 code correction
+
+- Added pure helper `bake_scope.normalize_coverage_rgb()` with a conservative minimum coverage of 0.125. It validates finite RGB/coverage values, rejects coverage below the floor or above the unit range, tolerates tiny float overshoot and divides linear RGB by coverage.
+- Eevee chart capture now accepts valid partial receiver coverage at or above 0.125, requires the three AOV colour channels to agree, and normalizes Combined RGB by the AOV red-channel coverage before inserting the exact luxel.
+- The 0.125 floor includes the observed quarter-covered corners while preventing unstable amplification of near-zero raster coverage. Any sample below the floor still rejects the chart and leaves the production atlas untouched.
+- The chart coordinates, orthographic capture layout, guard pixels, sample spacing, Cycles backend, Quake Direct solver and atlas transaction semantics are unchanged.
+- Added nine standalone tests covering full/half/quarter coverage, HDR values, tiny overshoot, below-floor and invalid coverage, malformed/non-finite RGB, and a source-level assertion that the Eevee chart capture calls the normalizer.
+- The Eevee bake records how many luxels needed coverage correction in object metadata and its completion report.
+
+### Verification boundary
+
+This code change is based on the user's actual Blender 5.3 coverage diagnostics, but a successful runtime retest is still required. CI validates only Python compilation, standalone tests and package assembly; it does not run Blender's Eevee renderer. The same E1M1 chart should now capture all 70 geometry-valid samples (including the 17 previously antialiased boundary samples) and the atlas should commit only after full-chart validation.

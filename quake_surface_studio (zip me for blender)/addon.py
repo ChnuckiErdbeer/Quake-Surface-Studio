@@ -29,7 +29,7 @@ from . import bsp, color, lighting as lighting_utils, light_node_utils, material
 from . import export_validation, quake_paths, external_tools, texture_export, navigation_utils, toolbar_utils, visibility_utils, viewport_utils, palette_utils, bake_scope as bake_scope_utils, bake_stats as bake_stats_utils, image_undo
 
 
-ADDON_VERSION = (0, 21, 33)
+ADDON_VERSION = (0, 21, 34)
 
 # Quake mapping convention: one map unit is conventionally treated as one inch.
 # Blender scene units are metres, so this keeps movement and light distances intuitive.
@@ -9245,6 +9245,9 @@ class QSS_OT_bake_scene_lights(Operator):
             obj["qss_last_bake_charts"] = int(result["charts"])
             obj["qss_last_bake_samples"] = int(result["captured_luxels"])
             obj["qss_last_bake_expected_samples"] = int(result["expected_luxels"])
+            obj["qss_last_bake_coverage_corrected_luxels"] = int(
+                result.get("coverage_corrected_luxels", 0)
+            )
             obj["qss_last_bake_luxel_mean"] = float(sum(final_values) / max(1, len(final_values)))
             obj["qss_last_bake_luxel_max"] = float(max(final_values, default=0.0))
             obj["qss_last_bake_raw_mean"] = float(raw_mean)
@@ -9256,10 +9259,16 @@ class QSS_OT_bake_scene_lights(Operator):
             obj["qss_last_bake_scope"] = str(bake_scope_name)
             obj["qss_last_bake_backup"] = snapshot.name
             _set_lighting_preview(context, obj, "baked")
+            coverage_corrected = int(result.get("coverage_corrected_luxels", 0))
+            coverage_note = (
+                f"; {coverage_corrected} edge luxels coverage-corrected"
+                if coverage_corrected else ""
+            )
             self.report(
                 {"INFO"},
                 f"Eevee bake complete: {result['captured_luxels']} luxels across "
-                f"{result['charts']} charts; mean {obj['qss_last_bake_luxel_mean']:.4g}. "
+                f"{result['charts']} charts{coverage_note}; "
+                f"mean {obj['qss_last_bake_luxel_mean']:.4g}. "
                 "Direct lighting and shadows only; diffuse GI is not included yet.",
             )
             snapshot = None

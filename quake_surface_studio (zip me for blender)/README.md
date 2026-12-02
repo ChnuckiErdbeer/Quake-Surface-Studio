@@ -1,3 +1,14 @@
+# SLOPGATE 0.21.34
+
+## 0.21.34 — antialiased Eevee receiver-coverage correction
+
+- Eevee chart capture now treats the receiver AOV as a per-pixel coverage mask instead of requiring a fixed 0.5 value. Geometry-valid luxels with usable partial edge coverage are retained.
+- The linear Combined RGB sample is divided by that same measured receiver coverage before it is written to the Quake luxel atlas. This removes the antialiasing contribution from the black capture background without moving sample positions or changing chart dimensions.
+- Coverage below 0.125, non-finite values, out-of-range values and inconsistent AOV channels still fail validation. This floor avoids amplifying nearly empty raster samples; no missing luxel is fabricated or silently skipped.
+- Corrected edge-luxel counts are recorded in the map bake metadata and completion report. The atlas transaction remains unchanged and is committed only after all geometry-valid samples pass.
+- Added standalone regression tests for full, half and quarter coverage, HDR values, the safety floor, non-finite inputs and malformed RGB, plus a source-level check that the Eevee chart operator calls the normalizer.
+- CI covers Python compilation, standalone tests and package assembly. A Blender 5.3 retest of the same E1M1 chart is still required to confirm the render result; CI does not execute Eevee.
+
 # SLOPGATE 0.21.33
 
 ## 0.21.33 — receiver-coverage failure diagnostics for Eevee charts

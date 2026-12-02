@@ -9,6 +9,45 @@ from __future__ import annotations
 import math
 
 
+MIN_RGB_COVERAGE = 0.125
+
+
+def normalize_coverage_rgb(rgb, coverage, *, minimum_coverage=MIN_RGB_COVERAGE):
+    """Undo raster edge coverage from linear RGB captured over a black background.
+
+    Eevee's Combined pass and a constant-white receiver AOV are both antialiased
+    at polygon edges. The RGB value therefore contains the same fractional
+    coverage as the AOV. Dividing by that coverage reconstructs the surface
+    value at a geometry-valid luxel centre. Very small coverage is rejected
+    rather than amplified into an unstable colour.
+    """
+    if len(rgb) != 3:
+        raise ValueError("A coverage-corrected RGB sample must contain three channels.")
+    try:
+        values = tuple(float(channel) for channel in rgb)
+        amount = float(coverage)
+        minimum = float(minimum_coverage)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("RGB coverage inputs must be numeric.") from exc
+    if not all(math.isfinite(channel) for channel in values):
+        raise ValueError("RGB coverage sample contains a non-finite channel.")
+    if not math.isfinite(amount):
+        raise ValueError("Receiver coverage must be finite.")
+    if not math.isfinite(minimum) or minimum <= 0.0 or minimum > 1.0:
+        raise ValueError("Minimum receiver coverage must be in the range (0, 1].")
+    if amount < minimum:
+        raise ValueError(
+            f"Receiver coverage {amount:.7g} is below the safe minimum {minimum:.7g}."
+        )
+    if amount > 1.001:
+        raise ValueError(
+            f"Receiver coverage {amount:.7g} exceeds the expected unit range."
+        )
+    # Tolerate tiny floating-point overshoot from the AOV buffer.
+    amount = min(1.0, amount)
+    return tuple(channel / amount for channel in values)
+
+
 def resolve_target_faces(
     face_count: int,
     selected_faces=None,
