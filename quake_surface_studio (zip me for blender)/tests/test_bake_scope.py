@@ -256,6 +256,46 @@ class AtlasGutterDilationTests(unittest.TestCase):
 
 
 
+class PixelBufferSamplingTests(unittest.TestCase):
+    def test_reads_rgb_and_straight_alpha_from_packed_rgba(self):
+        pixels = array.array("f", [
+            0.1, 0.2, 0.3, 0.4,
+            1.1, 1.2, 1.3, 0.75,
+        ])
+        result = bake_scope.sample_rgb_alpha_from_buffer(
+            pixels, 2, 1, 4, 1.0, 0.0
+        )
+        self.assertEqual(result, ((1.1, 1.2, 1.3), 0.75))
+
+    def test_uses_existing_nearest_pixel_rounding(self):
+        pixels = array.array("f", [
+            0.1, 0.2, 0.3, 0.4,
+            1.1, 1.2, 1.3, 0.75,
+        ])
+        self.assertEqual(
+            bake_scope.sample_rgb_alpha_from_buffer(
+                pixels, 2, 1, 4, 0.1, 0.0
+            ),
+            ((0.1, 0.2, 0.3), 0.4),
+        )
+
+    def test_returns_none_outside_image_or_for_malformed_buffer(self):
+        pixels = array.array("f", [0.1, 0.2, 0.3, 0.4])
+        self.assertIsNone(
+            bake_scope.sample_rgb_alpha_from_buffer(pixels, 1, 1, 4, 1.0, 0.0)
+        )
+        self.assertIsNone(
+            bake_scope.sample_rgb_alpha_from_buffer(pixels[:2], 1, 1, 4, 0.0, 0.0)
+        )
+
+    def test_rgb_buffers_without_alpha_do_not_fabricate_coverage(self):
+        pixels = array.array("f", [0.1, 0.2, 0.3])
+        self.assertEqual(
+            bake_scope.sample_rgb_alpha_from_buffer(pixels, 1, 1, 3, 0.0, 0.0),
+            ((0.1, 0.2, 0.3), None),
+        )
+
+
 class ReceiverCoverageNormalizationTests(unittest.TestCase):
     def test_full_coverage_preserves_rgb(self):
         self.assertEqual(
@@ -318,6 +358,49 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
             with self.subTest(rgb=rgb):
                 with self.assertRaises(ValueError):
                     bake_scope.normalize_coverage_rgb(rgb, 0.5)
+
+    def test_eevee_chart_capture_uses_one_render_with_coverage_alpha(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        render_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_render_pass"
+        ]
+        self.assertEqual(len(render_calls), 1)
+        module_functions = {
+            node.name: node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        coverage_builder = module_functions["_make_receiver_coverage_output"]
+        node_names = [
+            node.func.attr
+            for node in ast.walk(coverage_builder)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        ]
+        self.assertIn("new", node_names)
+        source = module_path.read_text(encoding="utf-8")
+        self.assertIn('set_alpha.mode = "REPLACE_ALPHA"', source)
+        self.assertIn("CompositorNodeSeparateColor", source)
+
+    def test_eevee_capture_bulk_reads_image_pixels(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        reader = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_read_image_pixel_buffer"
+        )
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "foreach_get"
+            for node in ast.walk(reader)
+        ))
 
     def test_eevee_chart_capture_calls_coverage_normalizer(self):
         module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
