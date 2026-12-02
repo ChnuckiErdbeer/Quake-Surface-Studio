@@ -1,11 +1,19 @@
-# SLOPGATE 0.21.39
+# SLOPGATE 0.21.40
 
-## 0.21.39 — Blender 5.3 Set Alpha menu-socket compatibility
+## 0.21.40 — menu-free straight-alpha Eevee capture
 
-- Fixed the 0.21.38 startup failure where the Eevee chart compositor attempted to set `CompositorNodeSetAlpha.mode`. In Blender 5.3, the Set Alpha operation is exposed through its `Type` input socket; the backend now sets that socket's default value to `REPLACE_ALPHA`.
-- Retains a guarded legacy `mode` fallback only when a Blender version does not expose the `Type` socket.
-- Replaced the source-contract assertion that encoded the incorrect API with a regression check for the Blender 5.x Type-socket route.
-- Blender 5.3 runtime rendering remains required to validate straight-alpha EXR output and E1M1 bake completion. This fix addresses the reported node-property exception; it does not yet prove the compositor output is numerically correct.
+- Replaces the Blender 5.3 Set Alpha node path after the 0.21.39 runtime test showed its dynamic Type menu socket rejected the `REPLACE_ALPHA` value.
+- The one-render capture now separates the Combined RGB channels and receiver AOV red, then reconstructs RGBA with Combine Color in RGB mode. The Blender 5.3 node implementation returns the supplied R, G, B and Alpha values unchanged, so Combined HDR RGB is not multiplied by coverage and the existing coverage normalizer still receives fractional receiver coverage in alpha.
+- Removes the Set Alpha Type menu socket and the legacy `node.mode` fallback from this capture path entirely.
+- Retains one Eevee render and one OpenEXR read per chart, bulk pixel readback, persistent capture-scene reuse, per-chart shadow-proxy exclusions, the 1/16 coverage floor and fail-closed atlas validation.
+- Blender 5.3 runtime verification is still required: confirm the output EXR has four channels, alpha matches the receiver AOV, HDR RGB is unchanged, and the full E1M1 bake completes with matching shadow behavior.
+
+## 0.21.39 — Set Alpha menu-socket migration attempt (runtime-rejected)
+
+- Migrated the Blender 5.3 Set Alpha operation from the removed `CompositorNodeSetAlpha.mode` property to the `Type` input socket.
+- The user's subsequent Blender 5.3 runtime report showed that assigning `"REPLACE_ALPHA"` to that dynamic socket was rejected. This approach is superseded by the menu-free Combine Color implementation in 0.21.40.
+- The atlas remained untouched because compositor setup failed before validation and commit.
+
 
 
 ## 0.21.38 — persistent Eevee chart capture

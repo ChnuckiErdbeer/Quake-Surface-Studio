@@ -393,17 +393,29 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
             for node in ast.walk(coverage_builder)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         ]
-        self.assertIn("new", node_names)
+        self.assertEqual(node_names.count("new"), 4)
         source = module_path.read_text(encoding="utf-8")
-        self.assertIn('type_socket = set_alpha.inputs.get("Type")', source)
-        self.assertIn('type_socket.default_value = "REPLACE_ALPHA"', source)
-        self.assertIn('elif hasattr(set_alpha, "mode")', source)
-        self.assertNotIn('set_alpha.mode = "REPLACE_ALPHA"', source.split(
-            "def _make_receiver_coverage_output", 1
-        )[1].split("def _read_image_pixel_buffer", 1)[0].split(
-            'elif hasattr(set_alpha, "mode")', 1
-        )[0])
-        self.assertIn("CompositorNodeSeparateColor", source)
+        builder_source = ast.get_source_segment(source, coverage_builder)
+        self.assertIsNotNone(builder_source)
+        self.assertEqual(
+            builder_source.count('tree.nodes.new("CompositorNodeSeparateColor")'), 2
+        )
+        self.assertIn(
+            'tree.nodes.new("CompositorNodeCombineColor")', builder_source
+        )
+        self.assertIn('combine.mode = "RGB"', builder_source)
+        self.assertIn(
+            'tree.links.new(render_layers.outputs["Image"], rgb_separate.inputs["Image"])',
+            builder_source,
+        )
+        self.assertIn(
+            'tree.links.new(coverage_socket, coverage_separate.inputs["Image"])',
+            builder_source,
+        )
+        self.assertIn('combine.inputs[channel]', builder_source)
+        self.assertIn('combine.inputs["Alpha"]', builder_source)
+        self.assertNotIn("CompositorNodeSetAlpha", builder_source)
+        self.assertNotIn("REPLACE_ALPHA", builder_source)
 
     def test_eevee_capture_scene_is_cloned_once_outside_chart_loop(self):
         module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"

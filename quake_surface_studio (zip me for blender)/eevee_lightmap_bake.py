@@ -1781,39 +1781,32 @@ def _make_compositor(scene, view_layer):
 
 
 def _make_receiver_coverage_output(tree, render_layers):
-    """Pack the receiver AOV red channel into Combined's straight alpha.
+    """Pack receiver AOV red into the Combined image's straight alpha.
 
-    This lets one Eevee render and one RGBA OpenEXR carry both outputs.
-    REPLACE_ALPHA is essential: APPLY would multiply RGB by coverage and
-    cause the later coverage normalizer to divide an already premultiplied value.
+    Separate Color extracts the original Combined RGB and receiver coverage.
+    Combine Color then forwards R, G and B unchanged while using receiver
+    coverage as Alpha. This avoids Blender 5.x's dynamic Set Alpha Type menu
+    socket and does not premultiply HDR Combined RGB before normalization.
     """
     coverage_socket = render_layers.outputs.get(AOV_NAME)
     if coverage_socket is None:
         raise RuntimeError(f"Eevee did not expose the {AOV_NAME!r} receiver AOV.")
 
-    separate = tree.nodes.new("CompositorNodeSeparateColor")
-    separate.mode = "RGB"
-    set_alpha = tree.nodes.new("CompositorNodeSetAlpha")
-    # Blender 5.x exposes this operation as a menu input socket ("Type");
-    # older compositor node APIs exposed it as a node.mode enum property.
-    type_socket = set_alpha.inputs.get("Type")
-    if type_socket is not None:
-        try:
-            type_socket.default_value = "REPLACE_ALPHA"
-        except (TypeError, ValueError, AttributeError) as exc:
-            raise RuntimeError(
-                "Blender's Set Alpha Type input does not accept Replace Alpha."
-            ) from exc
-    elif hasattr(set_alpha, "mode"):
-        set_alpha.mode = "REPLACE_ALPHA"
-    else:
-        raise RuntimeError(
-            "Blender's Set Alpha node exposes neither a Type input nor a mode property."
-        )
-    tree.links.new(coverage_socket, separate.inputs["Image"])
-    tree.links.new(render_layers.outputs["Image"], set_alpha.inputs["Image"])
-    tree.links.new(separate.outputs["Red"], set_alpha.inputs["Alpha"])
-    return set_alpha.outputs["Image"]
+    rgb_separate = tree.nodes.new("CompositorNodeSeparateColor")
+    rgb_separate.mode = "RGB"
+    coverage_separate = tree.nodes.new("CompositorNodeSeparateColor")
+    coverage_separate.mode = "RGB"
+    combine = tree.nodes.new("CompositorNodeCombineColor")
+    combine.mode = "RGB"
+
+    tree.links.new(render_layers.outputs["Image"], rgb_separate.inputs["Image"])
+    tree.links.new(coverage_socket, coverage_separate.inputs["Image"])
+    for channel in ("Red", "Green", "Blue"):
+        tree.links.new(rgb_separate.outputs[channel], combine.inputs[channel])
+    tree.links.new(
+        coverage_separate.outputs["Red"], combine.inputs["Alpha"]
+    )
+    return combine.outputs["Image"]
 
 
 def _read_image_pixel_buffer(image):

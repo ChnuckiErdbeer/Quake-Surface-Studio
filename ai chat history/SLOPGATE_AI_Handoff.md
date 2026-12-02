@@ -1502,3 +1502,50 @@ Install 0.21.39 in Blender 5.3 and retry the same E1M1 bake. Confirm:
 6. Review the new per-stage timings and compare total time against the 0.21.36 E1M1 baseline.
 
 CI only validates syntax, standalone logic/contracts and package assembly; it does not execute Blender 5.3 compositor nodes or Eevee rendering. No claim is made yet that 0.21.39 completes the bake or improves the measured E1M1 runtime.
+
+
+## 2026-12-02 — SLOPGATE 0.21.39 Blender 5.3 runtime rejection and 0.21.40 menu-free compositor
+
+### User runtime report
+
+The Blender 5.3 test of 0.21.39 failed during temporary compositor setup:
+
+`Eevee bake failed; the atlas was not committed: Blender's Set Alpha Type input does not accept Replace Alpha.`
+
+This confirms that the dynamic Set Alpha `Type` socket rejected the string identifier used by the 0.21.39 patch. The production atlas remained untouched; validation and atlas commit were not reached. Do not recommend 0.21.39 for the performance test.
+
+### 0.21.40 correction
+
+The capture no longer uses `CompositorNodeSetAlpha` or its dynamic menu socket.
+
+- A first `CompositorNodeSeparateColor` in RGB mode extracts the original Combined R/G/B channels.
+- A second `CompositorNodeSeparateColor` extracts receiver AOV red.
+- `CompositorNodeCombineColor` in RGB mode rebuilds the RGBA capture, wiring the original R/G/B channels straight through and the receiver AOV red channel into Alpha.
+- The Blender 5.3 release-branch source implements the RGB combine operation as `Color(r, g, b, a)`, so this node does not premultiply RGB by Alpha. This preserves linear HDR Combined RGB while carrying raw fractional receiver coverage as the fourth channel.
+- The existing one-render-per-chart capture, single EXR load, bulk `foreach_get()`, 1/16 coverage floor, sample validation, shadow-proxy exclusions, persistent scene lifecycle and fail-closed atlas transaction are unchanged.
+
+Upstream API references:
+- Blender 5.3 Combine Color node implementation: https://github.com/blender/blender/blob/blender-v5.3-release/source/blender/nodes/composite/nodes/node_composite_combine_color.cc
+- Blender 5.3 Set Alpha node implementation: https://github.com/blender/blender/blob/blender-v5.3-release/source/blender/nodes/composite/nodes/node_composite_set_alpha.cc
+- Blender 5.3 compositor manual: https://docs.blender.org/manual/en/5.3/compositing/types/color/combine_color.html
+
+### 0.21.40 code and verification status
+
+- Branch remains isolated at `perf/eevee-chart-capture`; the active `feature/eevee-chart-lightmap-bake` branch is untouched.
+- `addon.py::ADDON_VERSION` and `__init__.py::bl_info["version"]` are bumped together to 0.21.40.
+- The source-contract test now requires two Separate Color nodes and one RGB Combine Color node, checks Combined RGB and receiver coverage wiring, and rejects any Set Alpha use in the helper.
+- CI, package assembly and installer checks are pending for this change.
+- The current container does not have Blender installed, so no 5.3 compositor render can be claimed from local execution.
+
+### Required Blender 5.3 runtime acceptance
+
+After CI produces the 0.21.40 installer, repeat the same E1M1 test and verify:
+1. Compositor setup succeeds without a Set Alpha node.
+2. The resulting EXR has four channels.
+3. EXR alpha matches the receiver AOV red channel, including fractional edge coverage.
+4. Combined RGB, including values above 1.0, is unchanged by the alpha reconstruction.
+5. The existing coverage normalization captures every geometry-valid luxel.
+6. Persistent scene reuse and chart-specific shadow-proxy exclusions preserve shadow behavior.
+7. The full-map bake completes, and stage timings are recorded against the 0.21.36 baseline.
+
+CI only covers Python compilation, standalone tests and package assembly; it does not execute Blender's compositor or Eevee renderer. No speedup, successful full-map bake or visual parity is claimed until the Blender 5.3 runtime test passes.
