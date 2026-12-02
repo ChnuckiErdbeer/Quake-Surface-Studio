@@ -8,6 +8,7 @@ captures to temporary OpenEXR files without modifying the production atlas.
 """
 from __future__ import annotations
 
+import array
 import json
 import math
 import os
@@ -1760,6 +1761,41 @@ def _make_compositor(scene, view_layer):
     return tree, render_layers, output
 
 
+def _make_receiver_coverage_output(tree, render_layers):
+    """Pack the receiver AOV red channel into Combined's straight alpha.
+
+    This lets one Eevee render and one RGBA OpenEXR carry both outputs.
+    REPLACE_ALPHA is essential: APPLY would multiply RGB by coverage and
+    cause the later coverage normalizer to divide an already premultiplied value.
+    """
+    coverage_socket = render_layers.outputs.get(AOV_NAME)
+    if coverage_socket is None:
+        raise RuntimeError(f"Eevee did not expose the {AOV_NAME!r} receiver AOV.")
+
+    separate = tree.nodes.new("CompositorNodeSeparateColor")
+    separate.mode = "RGB"
+    set_alpha = tree.nodes.new("CompositorNodeSetAlpha")
+    set_alpha.mode = "REPLACE_ALPHA"
+    tree.links.new(coverage_socket, separate.inputs["Image"])
+    tree.links.new(render_layers.outputs["Image"], set_alpha.inputs["Image"])
+    tree.links.new(separate.outputs["Red"], set_alpha.inputs["Alpha"])
+    return set_alpha.outputs["Image"]
+
+
+def _read_image_pixel_buffer(image):
+    """Bulk-copy an image's packed pixels once instead of reading RNA per luxel."""
+    width, height = int(image.size[0]), int(image.size[1])
+    channels = int(image.channels)
+    if width <= 0 or height <= 0 or channels < 4:
+        raise RuntimeError(
+            f"Expected an RGBA Eevee capture image, received {width}x{height} "
+            f"with {channels} channels."
+        )
+    pixels = array.array("f", [0.0]) * (width * height * channels)
+    image.pixels.foreach_get(pixels)
+    return pixels, width, height, channels
+
+
 def _route_compositor(tree, output, source_socket):
     destination = output.inputs.get("Image")
     if destination is None:
@@ -1785,7 +1821,11 @@ def _capture_image(path, image_name):
     return image
 
 
-def _render_pass(scene, compositor, output, source_socket, output_path, image_name):
+def _render_pass(
+    scene, compositor, output, source_socket, output_path, image_name, *,
+    stage_timings=None,
+):
+    render_started = time.perf_counter()
     _route_compositor(compositor, output, source_socket)
     scene.render.filepath = output_path
     window = bpy.context.window
@@ -1808,7 +1848,14 @@ def _render_pass(scene, compositor, output, source_socket, output_path, image_na
     finally:
         if window is not None and previous_scene is not None:
             window.scene = previous_scene
-    return _capture_image(output_path, image_name)
+    if stage_timings is not None:
+        stage_timings["render_and_write_seconds"] += time.perf_counter() - render_started
+
+    load_started = time.perf_counter()
+    image = _capture_image(output_path, image_name)
+    if stage_timings is not None:
+        stage_timings["exr_load_seconds"] += time.perf_counter() - load_started
+    return image
 
 
 def _remove_image(image):
@@ -1941,7 +1988,7 @@ def _format_rgb_diagnostic(rgb):
 
 def _write_receiver_capture_failure_report(
     obj, chart, chart_index, frame, missing_details, *,
-    expected_samples, captured_samples, combined, mask, output_dir,
+    expected_samples, captured_samples, combined, mask=None, output_dir,
     visibility_image=None, visibility_aov=None, visibility_error=None,
 ):
     """Persist per-luxel diagnostics for a failed Eevee chart without touching the atlas."""
@@ -1959,8 +2006,7 @@ def _write_receiver_capture_failure_report(
         f"{frame.get('orthographic_height')}",
         f"Receiver samples: captured={captured_samples}; expected={expected_samples}; "
         f"missing={len(missing_details)}",
-        f"Combined EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_bake.exr')}",
-        f"Receiver AOV EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_mask.exr')}",
+        f"Combined + receiver coverage alpha EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_bake.exr')}",
     ]
     if visibility_image is not None:
         report_lines.append(
@@ -2253,16 +2299,34 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
     captured = 0
     coverage_corrected_luxels = 0
     expected = 0
+    stage_timings = {
+        "chart_frame_seconds": 0.0,
+        "scene_clone_and_shadow_proxy_seconds": 0.0,
+        "chart_setup_seconds": 0.0,
+        "render_and_write_seconds": 0.0,
+        "exr_load_seconds": 0.0,
+        "pixel_readback_seconds": 0.0,
+        "sample_validation_and_atlas_seconds": 0.0,
+        "cleanup_seconds": 0.0,
+    }
     start = time.perf_counter()
     for chart_index, chart in enumerate(charts, start=1):
+        frame_started = time.perf_counter()
         frame = _make_chart_frame(
             obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
         )
+        stage_timings["chart_frame_seconds"] += time.perf_counter() - frame_started
+
+        scene_clone_started = time.perf_counter()
         state = _clone_map_to_capture_scene(
             context.scene, objects, obj, set(chart["polygon_indices"])
         )
+        stage_timings["scene_clone_and_shadow_proxy_seconds"] += (
+            time.perf_counter() - scene_clone_started
+        )
         images = []
         try:
+            chart_setup_started = time.perf_counter()
             scene = state["scene"]
             capture_obj = state["cloned_objects"][obj]
             capture_mesh = capture_obj.data
@@ -2330,27 +2394,35 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
             aov.type = "COLOR"
             compositor, render_layers, output = _make_compositor(scene, view_layer)
             state["compositor"] = compositor
+            coverage_socket = _make_receiver_coverage_output(
+                compositor, render_layers
+            )
+            stage_timings["chart_setup_seconds"] += (
+                time.perf_counter() - chart_setup_started
+            )
 
             combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
-            mask_path = os.path.join(output_dir, f"chart_{chart_index:04d}_mask.exr")
             combined = _render_pass(
-                scene, compositor, output, render_layers.outputs["Image"],
+                scene, compositor, output, coverage_socket,
                 combined_path, f"QSS Eevee Bake Chart {chart_index:04d}",
+                stage_timings=stage_timings,
             )
-            mask_socket = render_layers.outputs.get(AOV_NAME)
-            if mask_socket is None:
-                raise RuntimeError(f"Eevee did not expose the {AOV_NAME!r} receiver AOV.")
-            mask = _render_pass(
-                scene, compositor, output, mask_socket, mask_path,
-                f"QSS Eevee Bake Mask {chart_index:04d}",
+            images.append(combined)
+
+            readback_started = time.perf_counter()
+            capture_pixels, capture_width, capture_height, capture_channels = (
+                _read_image_pixel_buffer(combined)
             )
-            images.extend((combined, mask))
+            stage_timings["pixel_readback_seconds"] += (
+                time.perf_counter() - readback_started
+            )
 
             projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
             valid_samples = _chart_geometry_valid_sample_mask(
                 capture_obj, chart, frame, projected_polygons=projected_polygons
             )
             expected += len(valid_samples)
+            sample_started = time.perf_counter()
             missing_samples = []
             missing_details = []
             for sy in range(int(chart["height"])):
@@ -2359,29 +2431,37 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                         continue
                     pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
                     pixel_index = (int(round(pixel_x)), int(round(pixel_y)))
-                    mask_rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
-                    rgb = _sample_image_rgb(combined, pixel_x, pixel_y)
+                    sample = bake_scope.sample_rgb_alpha_from_buffer(
+                        capture_pixels, capture_width, capture_height,
+                        capture_channels, pixel_x, pixel_y,
+                    )
+                    rgb, coverage = sample if sample is not None else (None, None)
+                    # The receiver AOV is authored as a constant grayscale
+                    # value. Its red channel is packed into straight EXR alpha;
+                    # Replace Alpha preserves the original, unpremultiplied RGB.
+                    mask_rgb = (
+                        (coverage, coverage, coverage)
+                        if coverage is not None else None
+                    )
                     reasons = []
                     if mask_rgb is None:
-                        reasons.append("receiver_AOV_out_of_bounds")
-                    elif not all(math.isfinite(value) for value in mask_rgb):
+                        reasons.append("receiver_coverage_missing_or_out_of_bounds")
+                    elif not math.isfinite(coverage):
                         reasons.append("receiver_AOV_non_finite")
-                    elif mask_rgb[0] < bake_scope.MIN_RGB_COVERAGE:
+                    elif coverage < bake_scope.MIN_RGB_COVERAGE:
                         reasons.append("receiver_AOV_below_min_coverage")
-                    elif mask_rgb[0] > 1.001:
+                    elif coverage > 1.001:
                         reasons.append("receiver_AOV_above_unit_coverage")
-                    elif max(mask_rgb) - min(mask_rgb) > 1e-3:
-                        reasons.append("receiver_AOV_channels_disagree")
                     if rgb is None:
                         reasons.append("Combined_out_of_bounds")
                     elif not all(math.isfinite(value) for value in rgb):
                         reasons.append("Combined_non_finite")
                     if not reasons:
                         try:
-                            # Both Combined RGB and the constant-white receiver
-                            # AOV carry Eevee's raster edge coverage. Remove that
-                            # shared factor before writing the exact Quake luxel.
-                            rgb = bake_scope.normalize_coverage_rgb(rgb, mask_rgb[0])
+                            # Combined RGB is unchanged by REPLACE_ALPHA. Remove
+                            # the measured raster coverage before inserting the
+                            # exact geometry-valid Quake luxel.
+                            rgb = bake_scope.normalize_coverage_rgb(rgb, coverage)
                         except ValueError:
                             reasons.append("receiver_coverage_invalid")
                     if reasons:
@@ -2427,6 +2507,9 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                     captured += 1
                     if mask_rgb[0] < 1.0 - 1e-6:
                         coverage_corrected_luxels += 1
+            stage_timings["sample_validation_and_atlas_seconds"] += (
+                time.perf_counter() - sample_started
+            )
             if missing_samples:
                 visibility_image = None
                 visibility_aov = None
@@ -2455,7 +2538,7 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                     obj, chart, chart_index, frame, missing_details,
                     expected_samples=len(valid_samples),
                     captured_samples=len(valid_samples) - len(missing_samples),
-                    combined=combined, mask=mask, output_dir=output_dir,
+                    combined=combined, output_dir=output_dir,
                     visibility_image=visibility_image,
                     visibility_aov=visibility_aov,
                     visibility_error=visibility_error,
@@ -2467,9 +2550,13 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                     f"Details: Blender Text '{report_name}'."
                 )
         finally:
+            cleanup_started = time.perf_counter()
             for image_data in images:
                 _remove_image(image_data)
             cleanup_capture_scene(state)
+            stage_timings["cleanup_seconds"] += (
+                time.perf_counter() - cleanup_started
+            )
 
     if captured != expected or expected <= 0:
         raise RuntimeError(
@@ -2485,6 +2572,10 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         "coverage_corrected_luxels": coverage_corrected_luxels,
         "charts": len(charts),
         "duration": max(0.0, time.perf_counter() - start),
+        "stage_timings": {
+            name: round(seconds, 6)
+            for name, seconds in stage_timings.items()
+        },
         "output_dir": output_dir,
     }
 
