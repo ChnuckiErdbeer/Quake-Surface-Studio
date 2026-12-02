@@ -1191,3 +1191,29 @@ The 0.21.31 user report found 17 missing receiver luxels in chart 1. The capture
 - This is diagnostic instrumentation, not a fix for the 17 missing samples. Do not claim the coverage problem is solved until a Blender 5.3 run validates the same map/chart.
 - CI verifies compilation, standalone tests, version synchronization and installer packaging only; it does not run Blender's Eevee renderer.
 - Next user test: install 0.21.33, repeat the same E1M1/world-chart bake. If it fails, copy the complete **QSS Eevee Bake Failure Diagnostics** Text datablock. The report now contains the per-luxel evidence needed to select the next code change.
+
+
+## 2026-12-02 — 0.21.33 Blender runtime retest: 17 receiver luxels still missing
+
+The user installed/tested the 0.21.33 diagnostic build and reports the same failure on Eevee chart 1:
+
+> Eevee bake failed; the atlas was not committed: Eevee could not capture 17 receiver luxels in chart 1 (first: (0, 0), (6, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6)). The production atlas was not modified. Details: Blender Text 'QSS Eevee Bake Failure Diagnostics'.
+
+This confirms the 0.21.33 diagnostics execute far enough to create the named Blender Text datablock, but does not yet identify the root cause. The production atlas remains untouched. The full contents of **QSS Eevee Bake Failure Diagnostics** have not yet been supplied in the conversation.
+
+### Required next evidence
+
+Obtain the complete text from Blender's Text datablock **QSS Eevee Bake Failure Diagnostics**. It contains, for every missing sample:
+- chart-space luxel coordinates;
+- floating and rounded capture pixel coordinates;
+- nearest receiver-polygon edge distance;
+- explicit missing reason;
+- receiver AOV and Combined RGB values;
+- failure-only visibility RGB and visibility AOV values where that extra render succeeded.
+
+Interpretation:
+- visibility AOV tagged while receiver AOV is missing: investigate the normal copied material/AOV path;
+- both AOVs missing: investigate camera visibility, geometry projection, raster coverage and pixel-centre conventions;
+- receiver AOV tagged but Combined unavailable or non-finite: investigate render-buffer access/value handling.
+
+Do not change the AOV threshold, point-in-polygon epsilon, guard band, sample spacing or atlas commit behavior until the actual per-sample values have been reviewed. Do not black-fill or discard receiver samples. Preserve the fail-closed atlas transaction.
