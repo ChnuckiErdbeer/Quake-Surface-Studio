@@ -1590,3 +1590,16 @@ The chart-62 report is consistent with the earlier chart-4 edge misses but recor
 
 After CI packages 0.21.41, re-run the same Blender 5.3.0 full-map E1M1 bake. Confirm chart 62 passes and continue to watch for any later samples below 1/32. If the run completes, record total duration, chart count, captured/expected luxels, stage timings, shadow behaviour and a visual/in-game comparison. CI still does not execute Blender compositor or Eevee runtime, and no completion or speed claim is made before that test.
 
+
+
+### 0.21.41 build verification and installer
+
+- Add-on version: **0.21.41**; package manifest `bl_info` and `addon.py::ADDON_VERSION` agree.
+- Branch: `perf/eevee-chart-capture`; the active `feature/eevee-chart-lightmap-bake` branch remains untouched.
+- Code/version source commit used by CI: `eae5d20e01fa63af86768a0fb51089f640ef8c09`.
+- QSS Python push workflow run `46828874180` (#1400): success. Python compilation passed; **363 standalone tests passed**; package-version read, package assembly and installer upload passed.
+- Draft PR workflow run `46828879049` (#1401): success on the same commit.
+- Installer artifact: `Quake-Surface-Studio-v0.21.41-Blender-Install`, artifact ID `15578393059`, **381,077 bytes**.
+- SHA-256: `a7766dddf4c528edf3a84f16c34361f92c7687be097441b00ff7ba60fc357154`.
+- Downloaded ZIP integrity verified locally: **59 entries**, no corrupt members, correct install root `quake_surface_studio/__init__.py`, `bl_info` version 0.21.41, `addon.py::ADDON_VERSION` 0.21.41, coverage floor 0.03125, exact chart-62 regression value 0.05081177 and below-floor rejection test 0.03124.
+- CI verifies Python compilation, standalone tests and package assembly; it does not execute Blender's Eevee renderer.
