@@ -1794,7 +1794,22 @@ def _make_receiver_coverage_output(tree, render_layers):
     separate = tree.nodes.new("CompositorNodeSeparateColor")
     separate.mode = "RGB"
     set_alpha = tree.nodes.new("CompositorNodeSetAlpha")
-    set_alpha.mode = "REPLACE_ALPHA"
+    # Blender 5.x exposes this operation as a menu input socket ("Type");
+    # older compositor node APIs exposed it as a node.mode enum property.
+    type_socket = set_alpha.inputs.get("Type")
+    if type_socket is not None:
+        try:
+            type_socket.default_value = "REPLACE_ALPHA"
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeError(
+                "Blender's Set Alpha Type input does not accept Replace Alpha."
+            ) from exc
+    elif hasattr(set_alpha, "mode"):
+        set_alpha.mode = "REPLACE_ALPHA"
+    else:
+        raise RuntimeError(
+            "Blender's Set Alpha node exposes neither a Type input nor a mode property."
+        )
     tree.links.new(coverage_socket, separate.inputs["Image"])
     tree.links.new(render_layers.outputs["Image"], set_alpha.inputs["Image"])
     tree.links.new(separate.outputs["Red"], set_alpha.inputs["Alpha"])
