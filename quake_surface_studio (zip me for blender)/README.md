@@ -1,4 +1,14 @@
-# SLOPGATE 0.21.37
+# SLOPGATE 0.21.38
+
+## 0.21.38 — persistent Eevee chart capture
+
+- Combined lighting RGB and receiver coverage are captured in a single Eevee render per world chart. The receiver AOV red channel is written to straight alpha using the compositor Set Alpha node in Replace Alpha mode; Combined RGB is not premultiplied before coverage normalization.
+- The rendered EXR pixel buffer is copied once per chart through Blender's `Image.pixels.foreach_get()`. Luxel reads then use regular array indexing while retaining the existing nearest-pixel mapping.
+- The full temporary capture scene, copied map objects, imported lights, compositor, receiver AOV and camera are now created once and reused for all charts in one bake.
+- The chart-specific Quake shadow proxy is still rebuilt for each chart and excludes that chart's receiver faces. Shadow inclusion continues to use the original BSP surface-policy materials and source face slots; the proxy remains the only shadow caster while the visible receiver mesh is camera-only.
+- Successful Eevee bake diagnostics report chart count, backend time and per-stage durations, including persistent scene/compositor setup, chart frame, shadow proxy construction, chart material setup, render/write, EXR readback, sample/atlas work and cleanup.
+- Blender 5.3 runtime validation is required for the single-pass alpha capture, chart-to-chart scene reuse, shadow parity and E1M1 performance. CI/source tests do not establish renderer behavior or a specific speedup.
+
 
 ## 0.21.37 — single-pass Eevee chart capture
 
