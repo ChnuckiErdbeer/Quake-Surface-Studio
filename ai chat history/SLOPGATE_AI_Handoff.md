@@ -1272,3 +1272,34 @@ Next acceptance steps, without changing code unless a new defect appears:
 2. Inspect the baked result in Blender for edge brightness discontinuities or over-amplified samples.
 3. Export/inspect in Ironwail and compare the affected surfaces. Do not equate bake completion with in-game lighting parity.
 4. Keep Cycles and Quake Direct regressions out of scope unless new evidence shows a regression.
+
+
+## 2026-12-02 — SLOPGATE 0.21.35 canonical BSP plane orientation
+
+### Blender runtime report
+
+The user created a new Blender project, imported E1M1 through SLOPGATE, switched to Eevee preview and Eevee bake backend, left Only Selected Faces unchecked (full-map scope), and started Bake. The bake stopped before capture with:
+
+> Eevee bake failed; the atlas was not committed: World chart basis must be right-handed (axis_s × axis_t = normal).
+
+The production atlas remained unmodified.
+
+### Root cause
+
+- At import, `lightmap_export.world_plane_frame()` constructs deterministic chart axes and canonicalizes the normal so its dominant component is positive. `axis_t` is built as `normal × axis_s`, making `axis_s × axis_t = normal`.
+- Those canonical `axis_s` and `axis_t` vectors are persisted as mesh attributes.
+- The previous Eevee `collect_world_charts()` reconstructed the normal and distance directly from the raw BSP plane multiplied by the face-side bit, without repeating the canonical sign normalization.
+- For BSP planes whose dominant normal component is negative, the collected normal therefore points opposite the persisted basis cross-product. The strict right-handed capture-layout validator correctly rejects the inconsistent tuple.
+- This is a chart metadata reconstruction mismatch, not a coverage or atlas commit issue.
+
+### 0.21.35 correction
+
+- Eevee chart collection now calls the same `lightmap_export.world_plane_frame(plane, face_side)` used during chart generation and obtains both normal and distance from that canonical frame.
+- The persisted axis_s/axis_t vectors are checked against the canonical source-plane basis; mismatched/stale metadata fails with a face-specific re-import message rather than bypassing validation.
+- Strict orthonormality and right-handedness checks remain enabled.
+- No Quake luxel coordinates, chart dimensions, face winding, light energy, Cycles bake behavior, Quake Direct solver behavior or atlas transaction semantics are intentionally changed.
+- Added regression tests for negative dominant plane normals along X/Y/Z for both BSP face sides, plus an AST integration test proving Eevee chart collection uses the canonical plane frame.
+
+### Verification status
+
+This is a code-level root cause supported by direct comparison of import-time chart generation and bake-time chart collection. The 0.21.34 Blender 5.3 chart-coverage pass (70/70 on one E1M1 chart) remains valid. The 0.21.35 full-map bake must be runtime-tested to confirm all E1M1 charts are collected and captured successfully. CI validates only compilation, standalone tests and package packaging; it does not run Eevee.

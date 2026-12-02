@@ -112,12 +112,28 @@ def collect_world_charts(obj):
         if plane_id < 0 or plane_id >= len(source_planes):
             raise RuntimeError(f"BSP face {face_id} references invalid plane {plane_id}.")
         plane = source_planes[plane_id]
-        plane_sign = -1.0 if int(source_face[1]) else 1.0
+        # Chart axes were persisted from world_plane_frame(), which canonicalizes
+        # plane orientation by the dominant normal component. Reconstruct the
+        # normal/distance with that same function: raw BSP side orientation can
+        # otherwise point opposite to axis_s x axis_t on half the plane set.
+        plane_frame = lightmap_export.world_plane_frame(
+            plane, int(source_face[1])
+        )
+        for axis_name, stored_axis in (("axis_s", axis_s), ("axis_t", axis_t)):
+            delta_sq = sum(
+                (stored_axis[i] - plane_frame[axis_name][i]) ** 2
+                for i in range(3)
+            )
+            if not math.isfinite(delta_sq) or delta_sq > 1e-8:
+                raise RuntimeError(
+                    f"BSP face {face_id} has stored {axis_name} data that does not "
+                    "match its canonical world-chart plane basis. Re-import the BSP."
+                )
         chart = {
             "axis_s": axis_s,
             "axis_t": axis_t,
-            "normal": tuple(float(plane[i]) * plane_sign for i in range(3)),
-            "distance": float(plane[3]) * plane_sign,
+            "normal": plane_frame["normal"],
+            "distance": plane_frame["distance"],
             "s_min": float(attributes["qss_lm_chart_s_min"].data[polygon_index].value),
             "t_min": float(attributes["qss_lm_chart_t_min"].data[polygon_index].value),
             "width": int(attributes["qss_lm_chart_width"].data[polygon_index].value),

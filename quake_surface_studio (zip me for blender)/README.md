@@ -1,3 +1,14 @@
+# SLOPGATE 0.21.35
+
+## 0.21.35 — canonical plane orientation for Eevee chart collection
+
+- Eevee chart collection now reconstructs each chart's plane normal and distance with the same world_plane_frame() routine used to generate and persist its axes.
+- This preserves the canonical right-handed frame for BSP planes whose dominant normal component is negative. The prior collector used the raw plane normal multiplied by the face-side bit, which could point opposite to the already-canonical stored axes.
+- Persisted axis_s and axis_t are checked against the canonical source-plane frame. Inconsistent/stale attributes still fail with a face-specific re-import diagnostic; the right-handed validation is not bypassed.
+- No luxel positions, chart dimensions, face winding, light energy, or atlas transaction logic are changed.
+- Added regression tests for negative dominant plane normals on all three axes and both BSP face sides, and a source-level integration test for Eevee chart metadata reconstruction.
+- Blender 5.3 runtime testing is still required on the full E1M1 bake after the one-chart 0.21.34 coverage pass.
+
 # SLOPGATE 0.21.34
 
 ## 0.21.34 — antialiased Eevee receiver-coverage correction

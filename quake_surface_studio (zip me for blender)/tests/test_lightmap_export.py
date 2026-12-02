@@ -1,4 +1,6 @@
+import ast
 import os
+from pathlib import Path
 import struct
 import sys
 import unittest
@@ -376,6 +378,72 @@ class WorldAlignedLightmapChartTests(unittest.TestCase):
         self.assertEqual(flipped["axis_s"], frame["axis_s"])
         self.assertEqual(flipped["axis_t"], frame["axis_t"])
 
+    def test_world_plane_frame_canonicalizes_negative_dominant_normals(self):
+        for plane in (
+            (-1.0, 0.0, 0.0, -8.0, 0),
+            (0.0, -1.0, 0.0, -8.0, 1),
+            (0.0, 0.0, -1.0, -8.0, 2),
+        ):
+            for side in (0, 1):
+                with self.subTest(plane=plane, side=side):
+                    frame = lightmap_export.world_plane_frame(plane, side)
+                    axis_s = frame["axis_s"]
+                    axis_t = frame["axis_t"]
+                    normal = frame["normal"]
+                    cross = (
+                        axis_s[1] * axis_t[2] - axis_s[2] * axis_t[1],
+                        axis_s[2] * axis_t[0] - axis_s[0] * axis_t[2],
+                        axis_s[0] * axis_t[1] - axis_s[1] * axis_t[0],
+                    )
+                    for actual, expected in zip(cross, normal):
+                        self.assertAlmostEqual(actual, expected, places=7)
+                    major = max(range(3), key=lambda index: (abs(normal[index]), -index))
+                    self.assertGreaterEqual(normal[major], 0.0)
+                    layout = lightmap_export.world_chart_capture_layout({
+                        **frame,
+                        "s_min": 0.0,
+                        "t_min": 0.0,
+                        "width": 1,
+                        "height": 1,
+                    })
+                    self.assertEqual(layout["normal"], normal)
+
+    def test_eevee_chart_collection_uses_the_canonical_plane_frame(self):
+        module_path = (
+            Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        )
+        module = ast.parse(module_path.read_text(encoding="utf-8"))
+        collector = next(
+            node for node in ast.walk(module)
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "collect_world_charts"
+        )
+        frame_calls = [
+            node for node in ast.walk(collector)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "world_plane_frame"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "lightmap_export"
+        ]
+        self.assertEqual(len(frame_calls), 1)
+        chart_dicts = [
+            node for node in ast.walk(collector)
+            if isinstance(node, ast.Dict)
+            and "normal" in [key.value for key in node.keys if isinstance(key, ast.Constant)]
+            and "distance" in [key.value for key in node.keys if isinstance(key, ast.Constant)]
+        ]
+        self.assertEqual(len(chart_dicts), 1)
+        values = {
+            key.value: value
+            for key, value in zip(chart_dicts[0].keys, chart_dicts[0].values)
+            if isinstance(key, ast.Constant)
+        }
+        for field in ("normal", "distance"):
+            self.assertIsInstance(values[field], ast.Subscript)
+            self.assertIsInstance(values[field].value, ast.Name)
+            self.assertEqual(values[field].value.id, "plane_frame")
+            self.assertEqual(values[field].slice.value, field)
     def test_adjacent_faces_share_one_world_anchored_chart(self):
         charts, face_to_chart, _records = lightmap_export.build_coplanar_face_charts(
             self.records, self.faces, self.planes, self.edges, self.surfedges, [0, 0]
