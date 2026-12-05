@@ -1636,3 +1636,14 @@ Install 0.21.42 in Blender 5.3 on Linux, open the same fresh E1M1 import and run
 
 If the Text block is unavailable, the attempt report sidecar is \`eevee_bake_attempt.txt\` inside the temporary capture directory printed in the report. The output directory and its EXRs are retained for diagnosis. The 1/32 threshold is not lowered further without a new measured failure sample. Blender GUI/Eevee runtime, full-map completion, performance and target-engine parity remain unverified.
 
+### 0.21.42 build and verification
+
+- Exact source commit: \`0bbfbc98d3b9232f5430c7995522ed73a8d8fef9\`.
+- Branch head: \`perf/eevee-chart-capture\`; PR #8 remains draft and targets \`feature/eevee-chart-lightmap-bake\`.
+- \`addon.py::ADDON_VERSION\` and package manifest \`bl_info["version"]\` both report **0.21.42**.
+- Push workflow run [46930029245](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245): success. Python compilation passed; **365 standalone tests passed** (including two new diagnostics source-contract tests); add-on version read, package assembly and installer upload passed.
+- Installer artifact [15634121092](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245/artifacts/15634121092): \`Quake-Surface-Studio-v0.21.42-Blender-Install\`, **383,735 bytes**, expires 2027-03-02.
+- SHA-256: \`06e40adf27f6441546ae64969cc00202ecd1530e20a82adfab094d184074e2bb\`.
+- Downloaded ZIP verified: **59 entries**, no corrupt member, package root \`quake_surface_studio/__init__.py\`, package manifest and \`ADDON_VERSION\` both 0.21.42, and diagnostic recorder present. Artifact digest reported by Actions matches the local SHA-256.
+- The CI workflow does not launch Blender. Eevee runtime, full-map E1M1 completion, performance, output visual parity and BSP/engine export remain unverified.
+
