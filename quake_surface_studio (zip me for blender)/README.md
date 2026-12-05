@@ -8,7 +8,12 @@
 - Extends the ordinary SLOPGATE diagnostics report with the last Eevee attempt status, stage, chart progress, elapsed time, report path and error.
 - This is instrumentation only. The 1/32 coverage floor and 32x correction bound, pixel sampling, shadow-proxy construction, Cycles, Quake Direct and fail-closed atlas transaction are unchanged. No renderer runtime success or performance improvement is implied.
 
-## 0.21.41 — admit measured 5.08% Eevee edge coverage
+### 0.21.42 build verification
+
+- Source commit: `0bbfbc98d3b9232f5430c7995522ed73a8d8fef9`.
+- CI push workflow [46930029245](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245): success; Python compilation passed; **365 standalone tests passed**; package-version read, package assembly and artifact upload passed.
+- Installer artifact: `Quake-Surface-Studio-v0.21.42-Blender-Install`, ID `15634121092`, 383,735 bytes; SHA-256 `06e40adf27f6441546ae64969cc00202ecd1530e20a82adfab094d184074e2bb`. ZIP integrity and package versions verified (59 entries, install root `quake_surface_studio/__init__.py`, both version declarations 0.21.42).
+- CI does not execute Blender's Eevee renderer. The next requirement is a full-map E1M1 run in Blender 5.3 using this diagnostic build.
 
 - The Blender 5.3 E1M1 full-map run on 0.21.40 reached chart 62 and failed on one geometry-valid luxel at chart coordinate (20, 14), projected pixel (22, 16).
 - That sample lay exactly on a projected receiver edge (0 px edge distance). The normal receiver AOV and independent emission visibility AOV both measured 0.05081177 coverage (5.081177%); Combined RGB was finite and visibility RGB carried the same fractional factor. This identifies a real antialiased edge sample, not a missing face or mismatched AOV.
