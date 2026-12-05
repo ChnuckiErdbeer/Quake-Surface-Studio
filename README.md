@@ -2,9 +2,11 @@
 
 ## Current development build
 
-SLOPGATE **0.21.36** — Blender 5.3 BSP29 lighting and lightmap development build.
+SLOPGATE **0.21.42** — isolated Eevee bake diagnostics candidate on `perf/eevee-chart-capture`.
 
-The active workstream is `feature/eevee-chart-lightmap-bake`. It retains the existing Cycles bake and Quake Direct solver, and adds an opt-in Eevee backend for direct-light/shadow capture on supported world-aligned BSP lightmap charts.
+The active feature baseline remains `feature/eevee-chart-lightmap-bake` (0.21.36); PR #8 keeps the performance/diagnostics experiment isolated from that branch. SLOPGATE 0.21.42 adds persistent per-chart progress and full exception reporting for Blender 5.3 Eevee tests. It does not change the 1/32 receiver-coverage floor, chart sampling, shadow policy, Cycles bake, Quake Direct solver, or transactional atlas commit.
+
+Build verification: source commit `0bbfbc98d3b9232f5430c7995522ed73a8d8fef9`; push CI run [46930029245](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245) passed compilation, **365 standalone tests**, version check, package assembly and installer upload. Verified installer artifact [15634121092](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245/artifacts/15634121092), SHA-256 `06e40adf27f6441546ae64969cc00202ecd1530e20a82adfab094d184074e2bb`. Blender 5.3 GUI/Eevee runtime remains untested.
 
 The 0.21.34 update corrects antialiased Eevee receiver samples. The receiver AOV now supplies fractional pixel coverage; Combined RGB is normalized by that coverage before atlas insertion. The exact Quake luxel grid and transactional atlas protection remain unchanged. Samples below the minimum safe coverage still fail rather than being fabricated or discarded.
 

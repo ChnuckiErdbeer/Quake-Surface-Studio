@@ -1405,3 +1405,245 @@ The current diagnostics store `qss_last_bake_charts` and `qss_last_bake_eevee_se
 2. Collect E1M1's actual world-chart count and time breakdown. Compare chart count, receiver faces and luxels with spottest02.
 3. Prioritize a verified single-render capture of Combined plus receiver AOV, bulk EXR pixel extraction, and then capture-scene/shadow-proxy reuse.
 4. Benchmark identical map scope and settings. Preserve the current coverage normalization and fail-closed atlas transaction.
+
+## 2026-12-02 — SLOPGATE 0.21.38 persistent Eevee capture candidate
+
+### Engineering changes
+
+Work was done on isolated branch `perf/eevee-chart-capture`, based on the active Eevee development branch after its 0.21.36 handoff update. The active branch `feature/eevee-chart-lightmap-bake` was not modified.
+
+The 0.21.38 candidate includes two performance changes:
+
+1. **One render per chart instead of two.**
+   - The existing Combined image and receiver AOV are produced by one Eevee render.
+   - The compositor's Set Alpha node uses `REPLACE_ALPHA` to store the receiver AOV red channel in straight OpenEXR alpha; Combined RGB remains unpremultiplied and is still normalized by the measured coverage.
+   - The EXR is loaded once and `Image.pixels.foreach_get()` bulk-copies its pixel buffer. Luxel sampling then uses normal Python indexing with the same nearest-pixel rounding.
+   - Failure-only visibility/visibility-AOV diagnostics remain separate and still execute only after a failed coverage check.
+
+2. **Reuse the capture scene across charts.**
+   - The copied map scene, object data, imported lights, compositor, receiver AOV and camera are created once per bake and reused across the entire chart loop.
+   - Per chart, the receiver material assignments and filtered shadow proxy are updated.
+   - The shadow proxy is still rebuilt for each chart and excludes that chart's receiver faces. Its surface-shadow flags and material indices are taken from the original BSP mesh/material slots, not the capture mesh's per-chart material remapping. This preserves current Quake shadow policy and avoids turning the optimization into an unverified shadow shortcut.
+   - The chart proxy is destroyed after each chart; the persistent capture scene is destroyed after the bake.
+
+Successful Eevee diagnostics now include chart count, backend elapsed time and per-stage durations: chart frame, one-time scene/compositor setup, chart-specific shadow proxy, chart material setup, render/write, EXR load, pixel readback, sample/atlas work and cleanup.
+
+### Automated verification and installer
+
+- Add-on version: **0.21.38**.
+- Isolated branch: `perf/eevee-chart-capture`.
+- Exact source commit used by the installer workflow: `e5636ca2f63e6c527afa5cc8b4e02b31c898b4ee`.
+- QSS Python workflow run `46815270494`: success. Python compilation passed; **363 standalone tests passed**; package-version read, package assembly and installer upload passed.
+- Installer: `Quake-Surface-Studio-v0.21.38-Blender-Install`, artifact ID `15573155956`, 379,540 bytes, SHA-256 `f4bbb060d89e56a6cfd0bf1ad233b4ab051d0e62caf3b1b2441ab4d88a809f6e`.
+- Download: https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46815270494/artifacts/15573155956
+- Downloaded ZIP integrity verified locally: 59 entries, no corrupt member, install root `quake_surface_studio/__init__.py`, manifest version 0.21.38.
+- The sidebar/internal `ADDON_VERSION` and package manifest both report 0.21.38.
+- CI verifies Python compilation, standalone tests and package assembly; it does not run Blender's compositor or Eevee renderer.
+
+### Required Blender 5.3 runtime validation
+
+Install 0.21.38 and run the same full-map E1M1 Eevee bake on the same machine and settings used for the >30-minute 0.21.36 bake.
+
+Record:
+- total wall-clock bake duration;
+- number of charts, receiver faces and captured/expected luxels;
+- per-stage durations from the new diagnostic report;
+- whether RGB and receiver coverage alpha are correct at fractional-coverage edges;
+- visual lightmap parity and shadow behaviour against the existing 0.21.36 output.
+
+Acceptance requirements:
+- full-map bake completes with all geometry-valid luxels captured;
+- coverage floor remains 1/16, with no samples skipped/fabricated;
+- no self-shadowing or Quake surface-shadow policy regressions;
+- production atlas is committed only after complete validation;
+- Cycles and Quake Direct paths remain unchanged.
+
+A specific speedup or a sub-3:30 result is **not yet claimed**. The first Blender 5.3 run must validate both the compositor alpha path and persistent scene/shadow-proxy lifecycle. If it fails, keep 0.21.36 available as the known diagnostic fallback and use the new stage timings to isolate the problem.
+
+## 2026-12-02 — SLOPGATE 0.21.38 Set Alpha API failure and 0.21.39 correction
+
+### User runtime report
+
+The first Blender 5.3 run of 0.21.38 aborted immediately with:
+
+`Eevee bake failed; the atlas was not committed: 'CompositorNodeSetAlpha' object has no attribute 'mode'`
+
+The production atlas remained untouched because the failure occurred during disposable capture-scene/compositor setup, before any atlas commit.
+
+### Root cause and correction
+
+Blender 5.3's Set Alpha compositor node exposes the operation selector as a `Type` input socket, not `CompositorNodeSetAlpha.mode`. The 5.3 manual describes this socket and its Replace Alpha / Apply Mask operations. Replace Alpha is required because the Eevee backend carries receiver coverage in straight RGBA alpha while preserving Combined RGB unpremultiplied.
+
+0.21.39 corrects `_make_receiver_coverage_output()`:
+- Prefer `set_alpha.inputs.get("Type").default_value = "REPLACE_ALPHA"` when the Type socket exists (Blender 5.x interface).
+- Retain a guarded `set_alpha.mode = "REPLACE_ALPHA"` fallback only for older compositor APIs that expose the legacy property.
+- Raise a clear setup error if neither interface is exposed.
+- Update the standalone source-contract test to require the Blender 5.x Type-socket route and ensure the legacy setter is not used in that branch.
+
+### 0.21.39 build verification
+
+- Version: **0.21.39**; package manifest and `addon.py::ADDON_VERSION` agree.
+- Branch: `perf/eevee-chart-capture`; PR #8 remains draft and targets `feature/eevee-chart-lightmap-bake`.
+- API fix source commit: `91e3993f8a2a319c7850f85ee637635bb0cf131e`.
+- Final code/version commit used by CI: `c79e9d4b848ed549feb65502b6187c41883e5ec5`; current branch head also contains the subsequent README update `0dc0d9cc288e008e9d0640b174693713d11e9724`.
+- CI run `46822352999`: success; Python compilation passed; **363 standalone tests passed**; package assembly and installer upload passed.
+- Installer artifact: `Quake-Surface-Studio-v0.21.39-Blender-Install`, artifact ID `15576535740`, 380,218 bytes.
+- SHA-256: `88a059c75fa1d827840ef2545d1b61899abaa2d052976fcf7d64ed8947f437f1`.
+- The downloaded ZIP was inspected: 59 entries, no corrupt members, correct install root `quake_surface_studio/__init__.py`, package version 0.21.39 and add-on version 0.21.39.
+
+### Required next runtime test
+
+Install 0.21.39 in Blender 5.3 and retry the same E1M1 bake. Confirm:
+1. Set Alpha node construction succeeds.
+2. The Type socket accepts `REPLACE_ALPHA` at runtime.
+3. The captured OpenEXR has four channels and alpha contains the receiver AOV coverage, including fractional edge samples.
+4. Combined RGB remains unpremultiplied and coverage normalization restores the existing expected luxel values.
+5. The persistent chart scene / per-chart shadow proxy lifecycle produces complete coverage with no self-shadow or surface-policy regression.
+6. Review the new per-stage timings and compare total time against the 0.21.36 E1M1 baseline.
+
+CI only validates syntax, standalone logic/contracts and package assembly; it does not execute Blender 5.3 compositor nodes or Eevee rendering. No claim is made yet that 0.21.39 completes the bake or improves the measured E1M1 runtime.
+
+
+## 2026-12-02 — SLOPGATE 0.21.39 Blender 5.3 runtime rejection and 0.21.40 menu-free compositor
+
+### User runtime report
+
+The Blender 5.3 test of 0.21.39 failed during temporary compositor setup:
+
+`Eevee bake failed; the atlas was not committed: Blender's Set Alpha Type input does not accept Replace Alpha.`
+
+This confirms that the dynamic Set Alpha `Type` socket rejected the string identifier used by the 0.21.39 patch. The production atlas remained untouched; validation and atlas commit were not reached. Do not recommend 0.21.39 for the performance test.
+
+### 0.21.40 correction
+
+The capture no longer uses `CompositorNodeSetAlpha` or its dynamic menu socket.
+
+- A first `CompositorNodeSeparateColor` in RGB mode extracts the original Combined R/G/B channels.
+- A second `CompositorNodeSeparateColor` extracts receiver AOV red.
+- `CompositorNodeCombineColor` in RGB mode rebuilds the RGBA capture, wiring the original R/G/B channels straight through and the receiver AOV red channel into Alpha.
+- The Blender 5.3 release-branch source implements the RGB combine operation as `Color(r, g, b, a)`, so this node does not premultiply RGB by Alpha. This preserves linear HDR Combined RGB while carrying raw fractional receiver coverage as the fourth channel.
+- The existing one-render-per-chart capture, single EXR load, bulk `foreach_get()`, 1/16 coverage floor, sample validation, shadow-proxy exclusions, persistent scene lifecycle and fail-closed atlas transaction are unchanged.
+
+Upstream API references:
+- Blender 5.3 Combine Color node implementation: https://github.com/blender/blender/blob/blender-v5.3-release/source/blender/nodes/composite/nodes/node_composite_combine_color.cc
+- Blender 5.3 Set Alpha node implementation: https://github.com/blender/blender/blob/blender-v5.3-release/source/blender/nodes/composite/nodes/node_composite_set_alpha.cc
+- Blender 5.3 compositor manual: https://docs.blender.org/manual/en/5.3/compositing/types/color/combine_color.html
+
+### 0.21.40 code and verification status
+
+- Branch remains isolated at `perf/eevee-chart-capture`; the active `feature/eevee-chart-lightmap-bake` branch is untouched.
+- `addon.py::ADDON_VERSION` and `__init__.py::bl_info["version"]` are bumped together to 0.21.40.
+- The source-contract test now requires two Separate Color nodes and one RGB Combine Color node, checks Combined RGB and receiver coverage wiring, and rejects any Set Alpha use in the helper.
+- Final branch head: `77f7444a223971d9b31faf7bf49081caba05cd70` (includes the corrected source-contract node/link count).
+- QSS Python push workflow run `46824194264` (#1397): success. Python compilation passed; **363 standalone tests passed**; package-version read, package assembly and installer upload passed.
+- Draft PR workflow run `46824201410` (#1398): success on the same commit.
+- Installer artifact: `Quake-Surface-Studio-v0.21.40-Blender-Install`, artifact ID `15576372353`, **380,642 bytes**.
+- SHA-256: `ea912c396e3b8096f3389e04106c35ad8afec7f2b87c089331a4b6bc2bbe60c1`.
+- Downloaded ZIP integrity verified locally: **59 entries**, no corrupt members, correct install root `quake_surface_studio/__init__.py`, `bl_info` version 0.21.40 and `addon.py::ADDON_VERSION` 0.21.40. The packaged helper contains two Separate Color nodes and one Combine Color node, with no Set Alpha use.
+- The current container does not have Blender installed, so no 5.3 compositor render can be claimed from local execution.
+
+### Required Blender 5.3 runtime acceptance
+
+After CI produces the 0.21.40 installer, repeat the same E1M1 test and verify:
+1. Compositor setup succeeds without a Set Alpha node.
+2. The resulting EXR has four channels.
+3. EXR alpha matches the receiver AOV red channel, including fractional edge coverage.
+4. Combined RGB, including values above 1.0, is unchanged by the alpha reconstruction.
+5. The existing coverage normalization captures every geometry-valid luxel.
+6. Persistent scene reuse and chart-specific shadow-proxy exclusions preserve shadow behavior.
+7. The full-map bake completes, and stage timings are recorded against the 0.21.36 baseline.
+
+CI only covers Python compilation, standalone tests and package assembly; it does not execute Blender's compositor or Eevee renderer. No speedup, successful full-map bake or visual parity is claimed until the Blender 5.3 runtime test passes.
+
+
+## 2026-12-02 — SLOPGATE 0.21.40 full-map chart-62 edge-coverage report and 0.21.41 threshold
+
+### User runtime report — Blender 5.3.0, E1M1
+
+The user reports that the 0.21.40 Eevee full-map bake ran through chart 62 before failing with one missing receiver luxel. The add-on did not commit or modify the production atlas.
+
+The complete `QSS Eevee Bake Failure Diagnostics` report records:
+
+- Chart 62, model 0, BSP faces `[299, 300, 301, 302, 303, 304, 337, 338, 339, 340, 352, 353, 452, 459, 499]`.
+- Chart grid 21 x 18; capture raster 25 x 22; 194/195 geometry-valid samples captured.
+- Only missing luxel: chart coordinate `(20, 14)`, projected pixel `(22.0000, 16.0000)`, nearest pixel `(22,16)`.
+- Projected receiver-edge distance is exactly 0 px.
+- Failure reason: `receiver_AOV_below_min_coverage`.
+- Receiver AOV: `(0.05081177, 0.05081177, 0.05081177)`.
+- Independent emission visibility AOV: exactly `(0.05081177, 0.05081177, 0.05081177)`.
+- Combined RGB: `(8.666515e-05, 5.942583e-05, 6.729364e-05)`, all finite.
+- Visibility emission RGB: `(0, 0.05081177, 0.005081177)`, showing the same fractional visibility factor.
+- The receiver and independent visibility AOVs agree, so the evidence supports an antialiased raster edge sample, not a missing geometry face, normal material/AOV mismatch, or invalid Combined pixel. The value 0.05081177 is below the 0.21.40 1/16 (0.0625) floor.
+
+### 0.21.41 coverage-floor change
+
+- Lower `MIN_RGB_COVERAGE` from 0.0625 (1/16) to 0.03125 (1/32), admitting the measured 0.05081177 sample.
+- Bound normalization at 32x maximum amplification. This is a deliberate increased correction range; the floor is not removed.
+- Add the exact chart-62 coverage value alongside the previously reported chart-4 samples (0.07073975 and 0.08215332) in the normalization regression test.
+- Change the exact safe-floor test to 1/32 and reject 0.03124 immediately below it.
+- Do not change chart geometry, sample positions, raster mapping, receiver material/AOV, compositor graph, RGB/alpha packing, shadow proxy, Cycles, Quake Direct or atlas transaction.
+- No luxel is skipped, moved, black-filled or fabricated. Samples below 1/32 still cause a fail-closed abort.
+
+### Runtime interpretation and required acceptance
+
+The chart-62 report is consistent with the earlier chart-4 edge misses but records a lower measurable coverage value. The measured AOV and independent visibility pass agree exactly, Combined RGB is finite, and the sample is geometry-valid. The threshold change therefore relaxes only the minimum accepted measurable coverage; it does not bypass the geometry/AOV/RGB validation paths.
+
+After CI packages 0.21.41, re-run the same Blender 5.3.0 full-map E1M1 bake. Confirm chart 62 passes and continue to watch for any later samples below 1/32. If the run completes, record total duration, chart count, captured/expected luxels, stage timings, shadow behaviour and a visual/in-game comparison. CI still does not execute Blender compositor or Eevee runtime, and no completion or speed claim is made before that test.
+
+
+
+### 0.21.41 build verification and installer
+
+- Add-on version: **0.21.41**; package manifest `bl_info` and `addon.py::ADDON_VERSION` agree.
+- Branch: `perf/eevee-chart-capture`; the active `feature/eevee-chart-lightmap-bake` branch remains untouched.
+- Code/version source commit used by CI: `eae5d20e01fa63af86768a0fb51089f640ef8c09`.
+- QSS Python push workflow run `46828874180` (#1400): success. Python compilation passed; **363 standalone tests passed**; package-version read, package assembly and installer upload passed.
+- Draft PR workflow run `46828879049` (#1401): success on the same commit.
+- Installer artifact: `Quake-Surface-Studio-v0.21.41-Blender-Install`, artifact ID `15578393059`, **381,077 bytes**.
+- SHA-256: `a7766dddf4c528edf3a84f16c34361f92c7687be097441b00ff7ba60fc357154`.
+- Downloaded ZIP integrity verified locally: **59 entries**, no corrupt members, correct install root `quake_surface_studio/__init__.py`, `bl_info` version 0.21.41, `addon.py::ADDON_VERSION` 0.21.41, coverage floor 0.03125, exact chart-62 regression value 0.05081177 and below-floor rejection test 0.03124.
+- CI verifies Python compilation, standalone tests and package assembly; it does not execute Blender's Eevee renderer.
+
+## 2026-12-02 — SLOPGATE 0.21.42 Eevee attempt diagnostics candidate
+
+### Repository/branch verification
+
+- Active feature baseline: \`feature/eevee-chart-lightmap-bake\`, head \`ded9be73c250b4ec6b39b3ff19d1886beed629f4\`, package manifest and \`addon.py::ADDON_VERSION\` both report **0.21.36**.
+- Isolated Eevee performance branch: \`perf/eevee-chart-capture\`, preceding head \`f2c124302aa76bf138c33cc0dbd9ffaf628864f6\`, package manifest and sidebar version both report **0.21.41**.
+- Draft PR #8 remains open from \`perf/eevee-chart-capture\` into \`feature/eevee-chart-lightmap-bake\`; no branch merge or active-baseline change was made.
+- The 0.21.41 code/version commit \`eae5d20e01fa63af86768a0fb51089f640ef8c09\` passed push CI run \`46828874180\` and PR CI run \`46828879049\`; both ran 363 standalone tests, Python compilation and package assembly. The later handoff-only head \`f2c1243...\` also passed PR workflow run \`46829005094\`.
+
+### Code review finding
+
+The 0.21.41 backend accumulates per-stage timing values locally but only returns them after a complete capture. The add-on's Eevee exception handler reports the exception to Blender and logs its message, but does not persist the exception traceback or chart-level progress. A run that stops before successful backend return can therefore leave diagnostics showing no timings and no actual stopping stage. The current chart-specific receiver-coverage report only covers the missing-sample validation path; it is not a general exception report.
+
+### 0.21.42 instrumentation
+
+- Adds the \`QSS Eevee Bake Attempt Diagnostics\` Blender Text block.
+- Writes a sidecar \`eevee_bake_attempt.txt\` in the temporary capture directory so the last state is available outside the .blend file.
+- Records current stage, chart index and total, completed charts, captured/expected luxels, elapsed time, accumulated stage timings and output directory.
+- Writes progress before the costly chart stages (shadow proxy, chart setup, Eevee render, EXR readback, sample validation) and after chart cleanup.
+- Captures the full Python traceback and exception message on failure. Reports success only after the operator has committed the atlas.
+- The existing detailed \`QSS Eevee Bake Failure Diagnostics\` report remains separate and unchanged for receiver-coverage failures.
+- No changes to the 1/32 minimum receiver coverage, 32x maximum correction, geometry/raster/sample mapping, shadow policy, Cycles, Quake Direct or production-atlas transaction.
+
+### Runtime test requested
+
+Install 0.21.42 in Blender 5.3 on Linux, open the same fresh E1M1 import and run one full-scope Eevee bake. After it returns or fails, provide:
+1. The complete \`QSS Eevee Bake Attempt Diagnostics\` Text block.
+2. The \`QSS Eevee Bake Failure Diagnostics\` Text block too, if it was created.
+3. The final Blender operator error message, if shown.
+
+If the Text block is unavailable, the attempt report sidecar is \`eevee_bake_attempt.txt\` inside the temporary capture directory printed in the report. The output directory and its EXRs are retained for diagnosis. The 1/32 threshold is not lowered further without a new measured failure sample. Blender GUI/Eevee runtime, full-map completion, performance and target-engine parity remain unverified.
+
+### 0.21.42 build and verification
+
+- Exact source commit: \`0bbfbc98d3b9232f5430c7995522ed73a8d8fef9\`.
+- Branch head: \`perf/eevee-chart-capture\`; PR #8 remains draft and targets \`feature/eevee-chart-lightmap-bake\`.
+- \`addon.py::ADDON_VERSION\` and package manifest \`bl_info["version"]\` both report **0.21.42**.
+- Push workflow run [46930029245](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245): success. Python compilation passed; **365 standalone tests passed** (including two new diagnostics source-contract tests); add-on version read, package assembly and installer upload passed.
+- Installer artifact [15634121092](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245/artifacts/15634121092): \`Quake-Surface-Studio-v0.21.42-Blender-Install\`, **383,735 bytes**, expires 2027-03-02.
+- SHA-256: \`06e40adf27f6441546ae64969cc00202ecd1530e20a82adfab094d184074e2bb\`.
+- Downloaded ZIP verified: **59 entries**, no corrupt member, package root \`quake_surface_studio/__init__.py\`, package manifest and \`ADDON_VERSION\` both 0.21.42, and diagnostic recorder present. Artifact digest reported by Actions matches the local SHA-256.
+- The CI workflow does not launch Blender. Eevee runtime, full-map E1M1 completion, performance, output visual parity and BSP/engine export remain unverified.
+

@@ -1,4 +1,63 @@
-# SLOPGATE 0.21.36
+# SLOPGATE 0.21.42
+
+## 0.21.42 — persist Eevee bake attempt diagnostics
+
+- Adds a live `QSS Eevee Bake Attempt Diagnostics` Text block and a `eevee_bake_attempt.txt` sidecar in the capture's temporary output directory.
+- Records the current bake stage, chart index/count, completed charts, captured/expected receiver luxels, elapsed time, and accumulated stage timings. Progress is written before long-running shadow-proxy construction and render stages, and after each chart.
+- On failure, records the exception type/message and full Python traceback. On success, marks the report complete only after the production atlas commit.
+- Extends the ordinary SLOPGATE diagnostics report with the last Eevee attempt status, stage, chart progress, elapsed time, report path and error.
+- This is instrumentation only. The 1/32 coverage floor and 32x correction bound, pixel sampling, shadow-proxy construction, Cycles, Quake Direct and fail-closed atlas transaction are unchanged. No renderer runtime success or performance improvement is implied.
+
+### 0.21.42 build verification
+
+- Source commit: `0bbfbc98d3b9232f5430c7995522ed73a8d8fef9`.
+- CI push workflow [46930029245](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/46930029245): success; Python compilation passed; **365 standalone tests passed**; package-version read, package assembly and artifact upload passed.
+- Installer artifact: `Quake-Surface-Studio-v0.21.42-Blender-Install`, ID `15634121092`, 383,735 bytes; SHA-256 `06e40adf27f6441546ae64969cc00202ecd1530e20a82adfab094d184074e2bb`. ZIP integrity and package versions verified (59 entries, install root `quake_surface_studio/__init__.py`, both version declarations 0.21.42).
+- CI does not execute Blender's Eevee renderer. The next requirement is a full-map E1M1 run in Blender 5.3 using this diagnostic build.
+
+- The Blender 5.3 E1M1 full-map run on 0.21.40 reached chart 62 and failed on one geometry-valid luxel at chart coordinate (20, 14), projected pixel (22, 16).
+- That sample lay exactly on a projected receiver edge (0 px edge distance). The normal receiver AOV and independent emission visibility AOV both measured 0.05081177 coverage (5.081177%); Combined RGB was finite and visibility RGB carried the same fractional factor. This identifies a real antialiased edge sample, not a missing face or mismatched AOV.
+- Lowered the minimum accepted receiver coverage from 1/16 (6.25%) to **1/32 (3.125%)**, bounding edge correction to **32x**. The measured chart-62 sample now lies above the threshold.
+- Added a regression case for the exact 0.05081177 report value and moved the boundary test to exactly 1/32; coverage immediately below 1/32 remains rejected.
+- Geometry-validity checks, finite/range validation, per-sample normalization, chart handling, shadow policies, and fail-closed atlas transaction are unchanged. No sample is skipped, moved, or fabricated.
+- Blender 5.3 full-map runtime retest is required. Coverage below 1/32 will still abort without modifying the production atlas.
+
+
+
+## 0.21.40 — menu-free straight-alpha Eevee capture
+
+- Replaces the Blender 5.3 Set Alpha node path after the 0.21.39 runtime test showed its dynamic Type menu socket rejected the `REPLACE_ALPHA` value.
+- The one-render capture now separates the Combined RGB channels and receiver AOV red, then reconstructs RGBA with Combine Color in RGB mode. The Blender 5.3 node implementation returns the supplied R, G, B and Alpha values unchanged, so Combined HDR RGB is not multiplied by coverage and the existing coverage normalizer still receives fractional receiver coverage in alpha.
+- Removes the Set Alpha Type menu socket and the legacy `node.mode` fallback from this capture path entirely.
+- Retains one Eevee render and one OpenEXR read per chart, bulk pixel readback, persistent capture-scene reuse, per-chart shadow-proxy exclusions, the 1/16 coverage floor and fail-closed atlas validation.
+- Blender 5.3 runtime verification is still required: confirm the output EXR has four channels, alpha matches the receiver AOV, HDR RGB is unchanged, and the full E1M1 bake completes with matching shadow behavior.
+
+## 0.21.39 — Set Alpha menu-socket migration attempt (runtime-rejected)
+
+- Migrated the Blender 5.3 Set Alpha operation from the removed `CompositorNodeSetAlpha.mode` property to the `Type` input socket.
+- The user's subsequent Blender 5.3 runtime report showed that assigning `"REPLACE_ALPHA"` to that dynamic socket was rejected. This approach is superseded by the menu-free Combine Color implementation in 0.21.40.
+- The atlas remained untouched because compositor setup failed before validation and commit.
+
+
+
+## 0.21.38 — persistent Eevee chart capture
+
+- Combined lighting RGB and receiver coverage are captured in a single Eevee render per world chart. The receiver AOV red channel is written to straight alpha using the compositor Set Alpha node in Replace Alpha mode; Combined RGB is not premultiplied before coverage normalization.
+- The rendered EXR pixel buffer is copied once per chart through Blender's `Image.pixels.foreach_get()`. Luxel reads then use regular array indexing while retaining the existing nearest-pixel mapping.
+- The full temporary capture scene, copied map objects, imported lights, compositor, receiver AOV and camera are now created once and reused for all charts in one bake.
+- The chart-specific Quake shadow proxy is still rebuilt for each chart and excludes that chart's receiver faces. Shadow inclusion continues to use the original BSP surface-policy materials and source face slots; the proxy remains the only shadow caster while the visible receiver mesh is camera-only.
+- Successful Eevee bake diagnostics report chart count, backend time and per-stage durations, including persistent scene/compositor setup, chart frame, shadow proxy construction, chart material setup, render/write, EXR readback, sample/atlas work and cleanup.
+- Blender 5.3 runtime validation is required for the single-pass alpha capture, chart-to-chart scene reuse, shadow parity and E1M1 performance. CI/source tests do not establish renderer behavior or a specific speedup.
+
+
+## 0.21.37 — single-pass Eevee chart capture
+
+- The Eevee chart bake now renders Combined lighting and receiver coverage in one pass per chart. A compositor Set Alpha node packs the receiver AOV red channel into the straight alpha channel of the same RGBA OpenEXR. Replace Alpha is used so Combined RGB is not premultiplied before coverage normalization.
+- Per-luxel sampling now bulk-reads the EXR pixel buffer once with Blender's `foreach_get()`, then performs ordinary Python buffer indexing. Nearest-pixel rounding, chart coordinates, the 1/16 coverage floor, finite/range checks, and fail-closed atlas validation are unchanged.
+- Failure-only visibility diagnostics remain separate and continue to run only after a chart coverage failure. The failure report identifies the combined/coverage-alpha EXR.
+- Successful Eevee bake diagnostics now include chart count, backend elapsed time, and stage timings for frame setup, scene/shadow-proxy construction, chart setup, render/write, EXR load, pixel readback, sample/atlas work and cleanup.
+- This is a targeted reduction in render and image-I/O work; per-chart scene cloning and shadow-proxy construction are intentionally still present pending profiling. Blender 5.3 runtime and full-map E1M1 benchmark are required before claiming a particular speedup.
+
 
 ## 0.21.36 — support low but measurable Eevee chart-corner coverage
 

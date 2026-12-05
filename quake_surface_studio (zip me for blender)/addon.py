@@ -29,7 +29,7 @@ from . import bsp, color, lighting as lighting_utils, light_node_utils, material
 from . import export_validation, quake_paths, external_tools, texture_export, navigation_utils, toolbar_utils, visibility_utils, viewport_utils, palette_utils, bake_scope as bake_scope_utils, bake_stats as bake_stats_utils, image_undo
 
 
-ADDON_VERSION = (0, 21, 36)
+ADDON_VERSION = (0, 21, 42)
 
 # Quake mapping convention: one map unit is conventionally treated as one inch.
 # Blender scene units are metres, so this keeps movement and light distances intuitive.
@@ -9149,10 +9149,12 @@ class QSS_OT_bake_scene_lights(Operator):
             self.report({"ERROR"}, "Bake brightness must be a finite value above 0.")
             return {"CANCELLED"}
 
+        attempt = eevee_lightmap_bake.EeveeBakeAttemptDiagnostics(obj)
         started = time.perf_counter()
         snapshot = None
         temp_image = None
         try:
+            attempt.update(stage="operator_lamp_setup")
             profiles = _qss_native_delay_profiles_normalized(
                 _qss_config_settings().get("native_delay_profiles", {})
             )
@@ -9163,6 +9165,15 @@ class QSS_OT_bake_scene_lights(Operator):
             result = eevee_lightmap_bake.bake_world_charts(
                 context, obj, target_face_indices=target_face_indices,
                 sample_spacing=16.0, guard_pixels=2, render_samples=64,
+                progress=attempt,
+            )
+            attempt.update(
+                stage="operator_atlas_validation",
+                chart_count=int(result.get("charts", 0)),
+                charts_completed=int(result.get("charts", 0)),
+                captured_samples=int(result.get("captured_luxels", 0)),
+                expected_samples=int(result.get("expected_luxels", 0)),
+                stage_timings=result.get("stage_timings", {}),
             )
             pixels = result["pixels"]
             width, height = int(result["width"]), int(result["height"])
@@ -9207,6 +9218,7 @@ class QSS_OT_bake_scene_lights(Operator):
                 pixels, width, height, core_rectangles, padding=margin
             )
 
+            attempt.update(stage="production_atlas_commit")
             snapshot = _make_image_snapshot(image, "QSS_PreviousEeveeBake")
             if target_face_indices is None:
                 for offset in range(0, len(pixels), 4):
@@ -9255,10 +9267,14 @@ class QSS_OT_bake_scene_lights(Operator):
             obj["qss_last_bake_output_scale"] = float(post_scale)
             obj["qss_last_bake_duration_seconds"] = float(time.perf_counter() - started)
             obj["qss_last_bake_eevee_seconds"] = float(result["duration"])
+            obj["qss_last_bake_eevee_stage_timings"] = json.dumps(
+                result.get("stage_timings", {}), sort_keys=True
+            )
             obj["qss_last_bake_bounces"] = 0
             obj["qss_last_bake_scope"] = str(bake_scope_name)
             obj["qss_last_bake_backup"] = snapshot.name
             _set_lighting_preview(context, obj, "baked")
+            attempt.complete(result)
             coverage_corrected = int(result.get("coverage_corrected_luxels", 0))
             coverage_note = (
                 f"; {coverage_corrected} edge luxels coverage-corrected"
@@ -9274,6 +9290,7 @@ class QSS_OT_bake_scene_lights(Operator):
             snapshot = None
             return {"FINISHED"}
         except Exception as exc:
+            attempt.fail(exc, traceback.format_exc())
             self.report({"ERROR"}, f"Eevee bake failed; the atlas was not committed: {exc}")
             _qss_log("ERROR", "eevee-bake", str(exc))
             return {"CANCELLED"}
@@ -11123,6 +11140,8 @@ def _qss_diagnostics_text(context, obj):
         f'Last bake native delay lamp values: {obj.get("qss_last_bake_attempt_native_delay_summary", "n/a")}',
         f'Last bake: raw_mean={obj.get("qss_last_bake_raw_mean", "n/a")} source_mean={obj.get("qss_last_bake_source_mean", "n/a")} atlas_mean={obj.get("qss_last_bake_luxel_mean", "n/a")} max={obj.get("qss_last_bake_luxel_max", "n/a")} normalization={obj.get("qss_last_bake_output_scale", "n/a")}',
         f'Last successful bake timing: total={bake_stats_utils.format_duration(obj.get("qss_last_bake_duration_seconds"))}; Cycles operator={bake_stats_utils.format_duration(obj.get("qss_last_bake_cycles_seconds"))}',
+        f'Last Eevee backend timing: charts={obj.get("qss_last_bake_charts", "n/a")} samples={obj.get("qss_last_bake_samples", "n/a")} backend={bake_stats_utils.format_duration(obj.get("qss_last_bake_eevee_seconds"))}; stages={obj.get("qss_last_bake_eevee_stage_timings", "n/a")}',
+        f'Last Eevee attempt: status={obj.get("qss_last_bake_attempt_eevee_status", "n/a")} stage={obj.get("qss_last_bake_attempt_eevee_stage", "n/a")} chart={obj.get("qss_last_bake_attempt_eevee_chart_index", "n/a")}/{obj.get("qss_last_bake_attempt_eevee_chart_count", "n/a")} completed={obj.get("qss_last_bake_attempt_eevee_charts_completed", "n/a")} luxels={obj.get("qss_last_bake_attempt_eevee_captured_samples", "n/a")}/{obj.get("qss_last_bake_attempt_eevee_expected_samples", "n/a")} elapsed={bake_stats_utils.format_duration(obj.get("qss_last_bake_attempt_eevee_elapsed_seconds"))} report={obj.get("qss_last_bake_attempt_eevee_diagnostics_path", "n/a")} error={obj.get("qss_last_bake_attempt_eevee_error", "none")}',
         f'Inline mover shadow policy: faces={obj.get("qss_inline_model_no_shadow_face_count", 0)} classes={obj.get("qss_inline_model_no_shadow_classnames", "")}',
         f'Last bake mover shadow-transparent materials: {obj.get("qss_last_bake_shadow_exempt_material_count", "n/a")} (attempt: {obj.get("qss_last_bake_attempt_shadow_exempt_material_count", "n/a")})',
         f'Last bake attempt timing: total={bake_stats_utils.format_duration(obj.get("qss_last_bake_attempt_duration_seconds"))}; Cycles operator={bake_stats_utils.format_duration(obj.get("qss_last_bake_attempt_cycles_seconds"))}',

@@ -10,6 +10,29 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 import bake_scope
 
 
+class EeveeBakeAttemptDiagnosticsContractTests(unittest.TestCase):
+    def test_backend_persists_chart_progress_and_stage_timings(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / "eevee_lightmap_bake.py").read_text(encoding="utf-8")
+        self.assertIn("class EeveeBakeAttemptDiagnostics:", source)
+        self.assertIn("eevee_bake_attempt.txt", source)
+        for stage in (
+            "shadow_proxy_build",
+            "render_and_write",
+            "pixel_readback",
+            "sample_validation_and_atlas",
+            "capture_scene_cleanup",
+        ):
+            self.assertIn(f'stage="{stage}"', source)
+
+    def test_bake_operator_records_full_exception_traceback(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / "addon.py").read_text(encoding="utf-8")
+        self.assertIn("progress=attempt", source)
+        self.assertIn("attempt.fail(exc, traceback.format_exc())", source)
+        self.assertIn("attempt.complete(result)", source)
+
+
 class SelectiveBakeScopeTests(unittest.TestCase):
     def test_bake_luxel_values_are_assigned_before_nonfinite_validation(self):
         addon_path = Path(__file__).resolve().parent.parent / "addon.py"
@@ -256,6 +279,56 @@ class AtlasGutterDilationTests(unittest.TestCase):
 
 
 
+class PixelBufferSamplingTests(unittest.TestCase):
+    def test_reads_rgb_and_straight_alpha_from_packed_rgba(self):
+        pixels = array.array("f", [
+            0.1, 0.2, 0.3, 0.4,
+            1.1, 1.2, 1.3, 0.75,
+        ])
+        result = bake_scope.sample_rgb_alpha_from_buffer(
+            pixels, 2, 1, 4, 1.0, 0.0
+        )
+        self.assertIsNotNone(result)
+        rgb, alpha = result
+        for actual, expected in zip(rgb, (1.1, 1.2, 1.3)):
+            self.assertAlmostEqual(actual, expected, places=6)
+        self.assertAlmostEqual(alpha, 0.75, places=6)
+
+    def test_uses_existing_nearest_pixel_rounding(self):
+        pixels = array.array("f", [
+            0.1, 0.2, 0.3, 0.4,
+            1.1, 1.2, 1.3, 0.75,
+        ])
+        result = bake_scope.sample_rgb_alpha_from_buffer(
+            pixels, 2, 1, 4, 0.1, 0.0
+        )
+        self.assertIsNotNone(result)
+        rgb, alpha = result
+        for actual, expected in zip(rgb, (0.1, 0.2, 0.3)):
+            self.assertAlmostEqual(actual, expected, places=6)
+        self.assertAlmostEqual(alpha, 0.4, places=6)
+
+    def test_returns_none_outside_image_or_for_malformed_buffer(self):
+        pixels = array.array("f", [0.1, 0.2, 0.3, 0.4])
+        self.assertIsNone(
+            bake_scope.sample_rgb_alpha_from_buffer(pixels, 1, 1, 4, 1.0, 0.0)
+        )
+        self.assertIsNone(
+            bake_scope.sample_rgb_alpha_from_buffer(pixels[:2], 1, 1, 4, 0.0, 0.0)
+        )
+
+    def test_rgb_buffers_without_alpha_do_not_fabricate_coverage(self):
+        pixels = array.array("f", [0.1, 0.2, 0.3])
+        result = bake_scope.sample_rgb_alpha_from_buffer(
+            pixels, 1, 1, 3, 0.0, 0.0
+        )
+        self.assertIsNotNone(result)
+        rgb, alpha = result
+        for actual, expected in zip(rgb, (0.1, 0.2, 0.3)):
+            self.assertAlmostEqual(actual, expected, places=6)
+        self.assertIsNone(alpha)
+
+
 class ReceiverCoverageNormalizationTests(unittest.TestCase):
     def test_full_coverage_preserves_rgb(self):
         self.assertEqual(
@@ -284,9 +357,10 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
         self.assertEqual(result, (0.5, 0.25, 0.75))
 
     def test_accepts_low_corner_coverages_reported_by_blender_53(self):
-        # Full-map chart 4 reported these measured AOV coverages at two
-        # geometry-valid corner luxels. Combined RGB carried the same factor.
-        for coverage in (0.07073975, 0.08215332):
+        # Full-map E1M1 chart 4 and chart 62 reported these measured AOV
+        # coverages at geometry-valid corner luxels. Independent visibility
+        # AOVs agreed, and Combined RGB carried the same fractional factor.
+        for coverage in (0.05081177, 0.07073975, 0.08215332):
             with self.subTest(coverage=coverage):
                 surface_rgb = (0.02, 0.012, 0.006)
                 covered_rgb = tuple(channel * coverage for channel in surface_rgb)
@@ -294,14 +368,14 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
                 for actual, expected in zip(result, surface_rgb):
                     self.assertAlmostEqual(actual, expected, places=9)
 
-    def test_accepts_exact_safe_floor_with_maximum_sixteen_x_correction(self):
-        result = bake_scope.normalize_coverage_rgb((0.00625, 0.003125, 0.00125), 0.0625)
+    def test_accepts_exact_safe_floor_with_maximum_thirty_two_x_correction(self):
+        result = bake_scope.normalize_coverage_rgb((0.003125, 0.0015625, 0.000625), 0.03125)
         for actual, expected in zip(result, (0.1, 0.05, 0.02)):
             self.assertAlmostEqual(actual, expected, places=9)
 
     def test_rejects_coverage_below_safe_floor(self):
         with self.assertRaisesRegex(ValueError, "below the safe minimum"):
-            bake_scope.normalize_coverage_rgb((0.1, 0.2, 0.3), 0.0624)
+            bake_scope.normalize_coverage_rgb((0.1, 0.2, 0.3), 0.03124)
 
     def test_rejects_zero_negative_and_nonfinite_coverage(self):
         for coverage in (0.0, -0.1, float("nan"), float("inf"), 1.01):
@@ -318,6 +392,131 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
             with self.subTest(rgb=rgb):
                 with self.assertRaises(ValueError):
                     bake_scope.normalize_coverage_rgb(rgb, 0.5)
+
+    def test_eevee_chart_capture_uses_one_render_with_coverage_alpha(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        render_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_render_pass"
+        ]
+        self.assertEqual(len(render_calls), 1)
+        module_functions = {
+            node.name: node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        coverage_builder = module_functions["_make_receiver_coverage_output"]
+        node_names = [
+            node.func.attr
+            for node in ast.walk(coverage_builder)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        ]
+        source = module_path.read_text(encoding="utf-8")
+        builder_source = ast.get_source_segment(source, coverage_builder)
+        self.assertIsNotNone(builder_source)
+        self.assertEqual(builder_source.count("tree.nodes.new("), 3)
+        self.assertEqual(builder_source.count("tree.links.new("), 4)
+        self.assertEqual(
+            builder_source.count('tree.nodes.new("CompositorNodeSeparateColor")'), 2
+        )
+        self.assertIn(
+            'tree.nodes.new("CompositorNodeCombineColor")', builder_source
+        )
+        self.assertIn('combine.mode = "RGB"', builder_source)
+        self.assertIn(
+            'tree.links.new(render_layers.outputs["Image"], rgb_separate.inputs["Image"])',
+            builder_source,
+        )
+        self.assertIn(
+            'tree.links.new(coverage_socket, coverage_separate.inputs["Image"])',
+            builder_source,
+        )
+        self.assertIn('combine.inputs[channel]', builder_source)
+        self.assertIn('combine.inputs["Alpha"]', builder_source)
+        self.assertNotIn("CompositorNodeSetAlpha", builder_source)
+        self.assertNotIn("REPLACE_ALPHA", builder_source)
+
+    def test_eevee_capture_scene_is_cloned_once_outside_chart_loop(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        parent = {}
+        for node in ast.walk(bake_function):
+            for child in ast.iter_child_nodes(node):
+                parent[child] = node
+
+        def is_inside_loop(node):
+            current = parent.get(node)
+            while current is not None and current is not bake_function:
+                if isinstance(current, (ast.For, ast.AsyncFor, ast.While)):
+                    return True
+                current = parent.get(current)
+            return False
+
+        clone_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_clone_map_to_capture_scene"
+        ]
+        self.assertEqual(len(clone_calls), 1)
+        self.assertFalse(is_inside_loop(clone_calls[0]))
+
+        proxy_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_build_eevee_shadow_proxy"
+        ]
+        self.assertEqual(len(proxy_calls), 1)
+        self.assertTrue(is_inside_loop(proxy_calls[0]))
+
+        cleanup_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "cleanup_chart_shadow_proxy"
+        ]
+        self.assertEqual(len(cleanup_calls), 1)
+        self.assertTrue(is_inside_loop(cleanup_calls[0]))
+
+    def test_eevee_capture_scene_reuses_compositor_and_camera(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        calls = [
+            node.func.id for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        self.assertEqual(calls.count("_make_compositor"), 1)
+        self.assertEqual(calls.count("_make_receiver_coverage_output"), 1)
+        self.assertEqual(calls.count("_setup_camera"), 1)
+
+    def test_eevee_capture_bulk_reads_image_pixels(self):
+        module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        reader = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_read_image_pixel_buffer"
+        )
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "foreach_get"
+            for node in ast.walk(reader)
+        ))
 
     def test_eevee_chart_capture_calls_coverage_normalizer(self):
         module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"

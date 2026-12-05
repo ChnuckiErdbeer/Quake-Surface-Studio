@@ -9,8 +9,8 @@ from __future__ import annotations
 import math
 
 
-# Bound edge-coverage reconstruction to at most 16x amplification.
-MIN_RGB_COVERAGE = 0.0625
+# Bound edge-coverage reconstruction to at most 32x amplification.
+MIN_RGB_COVERAGE = 0.03125
 
 
 def normalize_coverage_rgb(rgb, coverage, *, minimum_coverage=MIN_RGB_COVERAGE):
@@ -19,8 +19,8 @@ def normalize_coverage_rgb(rgb, coverage, *, minimum_coverage=MIN_RGB_COVERAGE):
     Eevee's Combined pass and a constant-white receiver AOV are both antialiased
     at polygon edges. The RGB value therefore contains the same fractional
     coverage as the AOV. Dividing by that coverage reconstructs the surface
-    value at a geometry-valid luxel centre. Coverage below 1/16 is rejected,
-    bounding the correction to at most 16x instead of amplifying near-empty pixels.
+    value at a geometry-valid luxel centre. Coverage below 1/32 is rejected,
+    bounding the correction to at most 32x instead of amplifying near-empty pixels.
     """
     if len(rgb) != 3:
         raise ValueError("A coverage-corrected RGB sample must contain three channels.")
@@ -47,6 +47,32 @@ def normalize_coverage_rgb(rgb, coverage, *, minimum_coverage=MIN_RGB_COVERAGE):
     # Tolerate tiny floating-point overshoot from the AOV buffer.
     amount = min(1.0, amount)
     return tuple(channel / amount for channel in values)
+
+
+def sample_rgb_alpha_from_buffer(pixels, width, height, channels, x, y):
+    """Sample RGB and straight alpha from a packed image pixel buffer.
+
+    Coordinates retain the existing nearest-pixel convention used by the
+    Eevee EXR sampler. Returns None for out-of-bounds or malformed buffers.
+    """
+    try:
+        width = int(width)
+        height = int(height)
+        channels = int(channels)
+        ix = int(round(float(x)))
+        iy = int(round(float(y)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if width <= 0 or height <= 0 or channels < 3:
+        return None
+    if ix < 0 or iy < 0 or ix >= width or iy >= height:
+        return None
+    offset = (iy * width + ix) * channels
+    if offset + 2 >= len(pixels):
+        return None
+    rgb = tuple(float(pixels[offset + channel]) for channel in range(3))
+    alpha = float(pixels[offset + 3]) if channels >= 4 and offset + 3 < len(pixels) else None
+    return rgb, alpha
 
 
 def resolve_target_faces(
