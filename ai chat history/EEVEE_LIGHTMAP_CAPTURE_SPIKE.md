@@ -1,0 +1,247 @@
+# Eevee lightmap capture spike
+
+This is an isolated experiment. It does not change the production Cycles baker or add an Eevee option to the UI.
+
+## Goal
+
+Determine whether Blender 5.3 Eevee can provide a fast, stable source of direct-light + shadow samples that can be written into SLOPGATE's existing world-aligned lightmap charts and then passed through the existing BSP29 export path.
+
+## Important distinction
+
+Eevee irradiance volumes are not UV lightmap atlases. This spike tests a different strategy: render chart-aligned orthographic views and sample the render into chart luxels. Reflection probes are not involved.
+
+## Stage 0: renderer/camera feasibility
+
+### Run from Blender's UI
+
+1. Check out the `experiment/eevee-lightmap-capture-spike` branch, or obtain `manual_eevee_lightmap_probe.py` from that branch.
+2. In Blender 5.3, open the **Scripting** workspace.
+3. In the Text Editor, choose **Open** and select `manual_eevee_lightmap_probe.py`.
+4. Press **Run Script**.
+
+The probe creates a separate temporary scene, renders it with the Eevee engine identifier available in that Blender build, checks the rendered pixels, loads the PNG into Blender, then removes only the temporary scene and its datablocks. Your current scene, objects, lights, render settings, and editor area are left unchanged.
+
+The results popup reports Blender version, detected engine, resolution, render duration, sampled-pixel statistics, and output path. A Text datablock named `QSS Eevee Probe Report` stores the complete report. The PNG is loaded as `QSS Eevee Probe Result`; to inspect it later, switch an area to Image Editor and choose that image. The optional `QSS_EEVEE_PROBE` print line remains available in Blender's system console.
+
+### Optional: run in background mode
+
+```sh
+blender --background --python tests/manual_eevee_lightmap_probe.py -- --output /tmp/qss_eevee_probe.png
+```
+
+The user ran this probe successfully in Blender 5.3.0 with Eevee (`BLENDER_EEVEE`) at 256x256. Reported render time was 0.4316 seconds; 7,878 of 8,192 sampled pixels were lit and pixel readback was non-empty. The rendered image showed the blocker and its shadow on the receiver plane.
+
+This verifies basic Eevee scene rendering, orthographic projection, shadow rendering, and pixel readback. It does **not** prove per-face isolation or match Cycles output.
+
+## Stage 1: per-face isolation candidate
+
+### Technical constraint
+
+A chart render must include the target face's illumination while excluding unrelated camera-visible surfaces, without removing those surfaces as shadow casters. The imported BSP is a single combined mesh, so object-level visibility is insufficient.
+
+The Blender 5.3 Passes manual labels Object Index and Material Index passes as **Cycles only**. Do not base an Eevee implementation on those built-in index passes. Shader AOVs are the current candidate: the 5.3 manual documents custom Shader AOV passes and AOV Output nodes, and the 5.3 Python API exposes ViewLayer AOV definitions. This is documented support, but the per-polygon material-tag workflow still needs a Blender runtime test.
+
+### Run the manual AOV probe
+
+Run `quake_surface_studio (zip me for blender)/tests/manual_eevee_face_aov_probe.py` from Blender's Text Editor in the Scripting workspace.
+
+The script builds one temporary mesh containing one receiver polygon and six blocker polygons. The receiver material writes 1.0 to a Value AOV named `QSS_TargetFace`; the blocker material writes 0.0. All seven polygons remain in the same mesh and render scene.
+
+It performs three renders:
+- Baseline Combined pass with the combined mesh, before adding AOV Output nodes.
+- Combined + AOV pass after adding the AOV Output nodes. The Combined pass is compared against baseline to detect changes caused by instrumentation.
+- Receiver-only reference pass, with the combined mesh hidden. This measures how much darker AOV-tagged receiver pixels become when the blocker is present.
+
+The report is saved in a Text datablock named `QSS Eevee Face AOV Report`. Two PNGs are also written to Blender's temporary directory: `qss_eevee_face_aov_combined.png` and `qss_eevee_face_aov_mask.png`. The latter should be white on visible receiver polygons and black on visible blocker polygons.
+
+The report checks that the AOV exists and tags receiver pixels, non-target geometry remains visible in Combined, adding AOV nodes leaves Combined unchanged, and the blocker causes measurable attenuation on receiver pixels selected by the AOV mask.
+
+### Acceptance criteria
+
+1. A clean target-face mask on a combined mesh, excluding visible blocker faces.
+2. Unchanged Combined lighting after adding AOV instrumentation.
+3. Preserved shadows from non-target geometry onto AOV-tagged receiver pixels.
+
+This probe is still synthetic. It does not reconstruct receiver samples hidden from the chart camera, nor does it test real BSP geometry, source light settings, nodraw/blocklight filtering, atlas integration, or BSP export. Blender GUI/runtime validation of this AOV test remains pending; do not treat source inspection or Python compilation as a successful runtime test.
+
+If Shader AOV tagging cannot be made reliable on the combined mesh, stop and revise the architecture rather than shipping a bake that silently loses occlusion.
+
+## Stage 2: atlas integration
+
+Only after Stage 1 succeeds:
+- Render at the chart's exact luxel resolution (or a controlled supersampling factor).
+- Derive camera orientation and pixel centres from the chart's world-plane basis, not from a guessed global axis.
+- Preserve the chart's model ownership and resolved style grouping.
+- Sample linear lighting values; do not bake albedo into the lightmap.
+- Populate only valid chart texels, then use the existing chart gutter dilation.
+- Keep decoupled BSPX faces on their existing path until separately supported.
+- Preserve the existing source atlas and image-undo transaction; write to a disposable float target and commit only after all charts succeed.
+
+## Stage 3: quality and performance comparison
+
+Use the same map, lights, light energies, world, resolution, and bounce policy where possible. Compare:
+- Eevee direct-only versus Cycles direct-only.
+- Eevee shadow edges and source radius behavior.
+- RGB/color management and linear-to-byte conversion.
+- Per-face visibility, nodraw/blocklight and inline-model shadow rules.
+- Atlas seams and exported BSP in the target engine.
+- Wall time, including scene preparation, chart renders, pixel readback and atlas assembly.
+
+Indirect diffuse lighting is a separate milestone. Do not imply irradiance volumes are interchangeable with classic BSP luxels.
+
+## Safety constraints
+
+- Never change the production bake engine by default.
+- Do not alter Cycles samples, bounce counts, light settings, or the user's active render engine permanently.
+- Do not write into the original lightmap image until the complete experiment succeeds.
+- Do not claim Blender runtime validation from Python unit tests or source inspection.
+
+
+## 2026-11-30 runtime result and harness correction
+
+The user ran the first Stage 1 AOV probe in Blender 5.3.0. It stopped with:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers; cannot read pass buffers.
+See Blender system console for the traceback.
+```
+
+The failure occurred in `render_scene()` before any AOV, beauty-pass or shadow-retention result was produced. Source inspection found that the script rendered a separately-created temporary scene by passing `scene=scene.name` to the render operator, then inspected the global Render Result while the user's original scene remained active. Do not treat this as an AOV feature failure.
+
+Commit `93a1a9d375adecd0f013c5a6155d06f257644f10` changes `render_scene()` to temporarily set the current window's scene to the probe scene, render under a scene/view-layer context override, immediately copy all pass buffers/channel counts and dimensions into Python tuples, and restore the user's previous scene in a `finally` block. Baseline, AOV and receiver-only comparisons now consume those snapshots.
+
+**Validation status at initial handoff:** source change committed but the Blender 5.3 runtime rerun was still pending. The subsequent CI result is recorded below. Stage 1 remains unverified. Next action is to rerun this latest file in Blender 5.3.0 and inspect the full `QSS Eevee Face AOV Report`, Combined PNG and AOV mask PNG. If the readback succeeds, assess the three acceptance criteria above before continuing to chart/atlas work.
+
+
+### CI result for the harness correction
+
+GitHub Actions run [46517101639](https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46517101639), associated with branch head `1cb1e8112f65234008eee8326d6024579ab11838`, completed successfully on 2026-11-30:
+- Python compilation passed.
+- **330 standalone tests passed**.
+- The add-on package folder was assembled and the workflow verified `dist/quake_surface_studio/__init__.py`.
+- CI uploaded the ordinary version 0.21.28 package artifact (ID `15426301848`; 337,680 bytes; GitHub digest `sha256:9e1cb7a646eb93e31c8dbca93549caf73b92a84c3ce098242772d0ed8fde640e`).
+
+This run does not execute Blender or the manual probe. It does not runtime-validate the change in `render_scene()`. The uploaded package is an experimental-branch CI artifact, not a new production release; its ZIP was not independently downloaded/integrity-checked during this session.
+
+
+## 2026-11-30 late follow-up — second user failure and compositor rewrite
+
+The user reran the probe after the temporary-scene activation fix and still received:
+
+```
+SLOPGATE Eevee Face AOV Probe
+RESULT: FAILED
+Blender: 5.3.0
+Error: RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+```
+
+The scene context was now correct. The remaining fault was the probe's assumption that the `bpy.data.images["Render Result"]` image datablock exposes internal RenderResult layer/pass buffers. No AOV data was read; this is not evidence that Eevee AOVs are unsupported.
+
+The script has now been rewritten to use the Blender 5.x compositor:
+- Create a standalone `CompositorNodeTree` and assign it to `scene.compositing_node_group`.
+- Add a Render Layers node and Group Output with an Image Color interface socket.
+- Route Combined and the custom Color AOV to the Group Output in separate renders.
+- Save/reload baseline Combined, instrumented Combined, AOV mask, and receiver-only reference images; sample ordinary image pixel buffers.
+- Preserve temporary-scene activation and restore the user's original scene.
+
+Source commits: `363c00304c20f465a7dcf5027b862e137309c63d` and `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a`.
+
+**Validation status:** source-inspected only. No Blender 5.3 runtime test has been performed for this compositor implementation. The last confirmed CI run is for an earlier commit and does not validate this code.
+
+Next action: user reruns the latest script at `ece21e2118f0941f6b3ec90f576eb3bcc3d9346a` and supplies the full report and four generated PNGs. Stage 1 remains unverified; do not start atlas integration or touch production Cycles.
+
+
+## 2026-11-30 — repeated legacy exception after compositor rewrite
+
+The user reported the same earlier exception again:
+
+```
+RuntimeError: Render Result has no layers for probe scene 'QSS Eevee Face AOV Probe [Temporary]' (current context scene: 'QSS Eevee Face AOV Probe [Temporary]').
+```
+
+Fetched the current probe at experiment head `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c` and verified that:
+- This literal error text is no longer present.
+- `snapshot_render_passes()` has been removed.
+- The current source uses `build_compositor()` and `capture_image_file()` instead.
+
+The exact reported error therefore cannot be emitted by the current committed script. Most likely Blender is running a stale on-disk copy or an old in-memory Text datablock. Before changing source again, have the user close the current old text datablock and reopen the commit-pinned latest script, confirming that the two compositor/image functions are present and `snapshot_render_passes` is absent. AOV feasibility remains untested by this rerun.
+
+
+## Eevee Stage 1 — runtime PASS (2026-11-30)
+
+The user ran the compositor-based face AOV probe in **Blender 5.3.0**, engine `BLENDER_EEVEE`. This is the first successful runtime validation of the target-face isolation technique.
+
+### Exact user-reported result
+
+```
+RESULT: MASK, BEAUTY, AND SHADOW CHECKS PASSED
+Blender: 5.3.0
+Engine: BLENDER_EEVEE
+Resolution: 256 x 256
+Geometry: one mesh; 1 receiver polygon + 6 blocker polygons
+Baseline render: 0.3516 seconds
+Combined + AOV instrumentation render: 0.0904 seconds
+AOV-only compositor render: 0.0992 seconds
+AOV: QSS_TargetFace (Color via Render Layers compositor output)
+Receiver-tagged pixels: 63232
+Non-target visible pixels: 2304
+AOV min / mean / max: 0.0000 / 0.9648 / 1.0000
+Antialiased AOV edge pixels: 384
+Combined max abs delta: 0.00000000
+Combined mean abs delta: 0.00000000
+Shadowed receiver samples vs receiver-only: 13407 (21.2%)
+Median receiver shadow attenuation: 0.0%
+```
+
+All four checks passed:
+- AOV pass exists and contains receiver pixels.
+- Non-target geometry remains visible in Combined.
+- Combined lighting is unchanged by AOV nodes (both measured deltas exactly zero).
+- Blocker shadows remain on AOV-tagged receiver pixels.
+
+The pixel counts sum to 65,536, matching the 256×256 image. 63,232 pixels were receiver-tagged; 2,304 were visible non-target pixels. The AOV had 384 antialiased edge pixels. The 21.2% shadowed-sample ratio is measured against the receiver-only reference. The reported median attenuation of 0.0% is across receiver samples, so it likely reflects that unshadowed samples are the majority; do not describe it as a 0% median among shadowed-only samples.
+
+The user also noted that camera-occluded receiver texels are not reconstructed by this mask. This is expected for a camera projection and must be solved by chart-aware camera placement / visibility strategy rather than silently accepting missing luxels.
+
+### Runtime conclusion
+
+**Stage 1 PASS:** Blender 5.3 Eevee can write/read a per-face Color Shader AOV through the compositor while retaining the combined beauty image and blocker shadows. This validates the core isolation primitive on a synthetic single-mesh scene.
+
+**Not yet validated:** world-chart projection, full coverage of chart luxel centres, real imported BSP geometry, multiple charts, inline brush models, nodraw/blocklight policy, atlas writes, gutters, RGB linear values, Cycles quality parity, or BSP export. This does not yet justify integrating an Eevee production baker.
+
+### CI for the exact probe commit
+
+Commit `8c7588b91d78c4e824db342dd4a17f6fd5e10a4c` has GitHub Actions run [46527934579](https://github.com/ChnuckiErdbeer/Quake-Surface-Studio/actions/runs/46527934579), conclusion **success**:
+- Python compilation passed.
+- Standalone test suite passed (CI step completed; test count not independently confirmed in the job summary).
+- Add-on package assembly passed.
+- Blender-ready artifact uploaded: ID `15430926202`, `Quake-Surface-Studio-v0.21.28-Blender-Install`, 338,653 bytes, digest `sha256:8c1eab66dcb9606f7601775ff9810920e9789987ead59edf1cd107b491e47614`, expires 2027-02-28.
+- Artifact is from the experimental branch and retains add-on version 0.21.28; it is not a new release. ZIP was not downloaded and independently verified in this session.
+
+### Stage 2 — next work
+
+Proceed with a **separate chart-projection capture spike**, not a production baker:
+1. Use the existing SLOPGATE world-chart basis (`axis_s`, `axis_t`, `s_min`, `t_min`, width/height) and the existing chart pixel-centre conventions. Do not invent a second coordinate convention.
+2. Place an orthographic camera normal to the chart plane, orient its image axes to the chart basis, and size its frustum to the exact world-space chart bounds plus controlled guard pixels.
+3. Render the chart with the existing all-geometry scene. Use the receiver-face AOV to isolate receiver samples while retaining all other faces as occluders.
+4. Explicitly test grazing-angle/self-occlusion, adjacent coplanar faces, thin geometry, and chart edges. Camera-occluded valid luxel centres must be detected, not silently filled with black.
+5. Produce a disposable linear float capture and coverage mask only. Do not write to the real atlas or touch Cycles.
+6. Validate pixel-centre mapping against known world positions and compare a synthetic planar chart to expected positions before integrating atlas packing/gutter dilation.
+
+Stage 2 acceptance: every valid chart luxel centre maps to the correct capture pixel within a defined subpixel tolerance; AOV excludes non-target faces; all other scene geometry still casts shadows; no chart texels are lost due to camera clipping or orientation; linear RGB readback is preserved. Multi-view recovery for camera-occluded texels is a separate design decision if a single chart-normal view cannot cover them.
+
+
+## 2026-12-01 — Stage 2a implementation: deterministic chart camera layout
+
+On feature branch `feature/eevee-chart-lightmap-bake`, added pure helpers to `lightmap_export.py`:
+
+- `world_chart_capture_layout()` validates finite, normalized, orthogonal, right-handed chart axes and positive dimensions/spacing/camera offset.
+- Computes the exact capture raster size from chart luxel dimensions plus guard pixels.
+- Computes orthographic world-space width/height so each capture pixel spans exactly one chart sample spacing.
+- Centres the camera over the first/last luxel-centre bounds and returns camera local X/Y/Z basis and a configurable offset on the chart normal.
+- `world_chart_capture_pixel_coordinates()` maps chart sample centres to pixel-centre coordinates, explicitly matching the existing atlas top-origin convention after vertical flip of the compositor capture.
+
+Unit tests added for frame size, camera centre, guard bands, pixel-centre mapping, handedness/orthogonality and invalid metadata. CI has not yet run on this implementation. No Blender camera/render adapter exists yet; no real map capture or production atlas writes have been implemented. Existing Cycles operator and Quake Direct solver are unchanged at this stage.
