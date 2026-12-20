@@ -1713,7 +1713,7 @@ The user's lighting comparison ranked the original ericw result as intended; Eev
 
 ### Quake colour format — do not conflate the two data paths
 
-- The BSP entity lump contains individual light-source settings. ericw-tools supports _color "r g b" and the RGB-prefixed light form "r g b intensity"; the common scalar light "n" form defaults to white. _color takes priority when both are provided.
+- The BSP entity lump contains individual light-source settings. ericw-tools documents light "n" as intensity and _color "r g b" as the separate RGB tint (default white). SLOPGATE also retains compatibility parsing for RGB-prefixed light strings, but that is not the documented ericw form.
 - The final RGB luxel field lives separately in either QLIT v1 sibling .lit or BSPX RGBLIGHTING. SLOPGATE's bsp.resolve_rgb_lighting() prefers valid BSPX RGBLIGHTING, then validates/loads the QLIT v1 sidecar. Import passes RGB samples into the original lightmap atlas. Thus colour is present both in source entity keys and in the finished RGB lightmap; the .lit is not a per-lamp record.
 - Historical Slipgate_Chat_History_Clean.md, November 8, 2026: the calibration map excerpt includes _color "0 0 1" and _color "0.6666667 0 0"; historical Blender 5.2 diagnostics show the corresponding imported point Light datablocks had blue and red Light.color values. That same report had source atlas chroma on 38/38 faces while the user reported no coloured live preview. Therefore, for that historical test, neither missing BSP entity RGB nor missing source lightmap RGB explains the symptom.
 

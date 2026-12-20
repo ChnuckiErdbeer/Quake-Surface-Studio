@@ -11,12 +11,12 @@ New diagnostics split one-time proxy build time from per-chart mask-update time.
 - Fixes the black/doubly-textured Eevee bake: the production capture uses a dedicated opaque white diffuse receiver with the existing white target AOV. The source Quake texture is no longer included in captured Combined RGB; the Baked preview applies albedo once.
 - Only current-chart receiver faces use the neutral material. Non-target faces remain camera-hidden, and the persistent Quake-policy shadow proxy remains the source of shadows.
 - The production atlas sampling, 1/32 coverage floor, geometry validation and transactional commit are unchanged. Cycles bake and Quake Direct are unchanged.
-- Moves Quake entity light value and RGB parsing into Blender-independent helpers. Supports scalar intensity, RGB in the light key, and _color in 0..1 or 0..255; _color takes priority. Imported lamp custom properties and diagnostics retain the raw value and identify its colour source.
+- Moves Quake entity light value and RGB parsing into Blender-independent helpers. Matches the documented ericw format: scalar light intensity plus separate _color in 0..1 or 0..255. It also retains parsing for RGB-prefixed light strings as a compatibility form; _color takes priority. Imported lamp custom properties and diagnostics retain the raw value and identify its colour source.
 - Adds standalone regression checks for neutral-white capture material assignment and entity colour parsing.
 
 ### Colour format and current fidelity boundary
 
-- BSP entity text stores individual emitter RGB through _color or the RGB prefix in the light key.
+- BSP entity text stores individual emitter RGB through the documented _color key; the light key normally stores scalar intensity. The parser also retains RGB-prefixed light-string compatibility.
 - Final RGB lightmap luxels are separate: QLIT v1 .lit sidecar, or BSPX RGBLIGHTING. Import prefers BSPX and otherwise validates the sibling .lit against the classic LIGHTING sample count.
 - Historical November 8, 2026 diagnostics recorded blue and red Blender Light datablock colours from the BSP entities and a chromatic imported source atlas (38/38 faces). The same report still said native light preview showed no colour.
 - Native Eevee preview is direct-light only; it has no diffuse GI. Native Cycles uses Blender diffuse bounces, but does not apply ericw's compiler _bounce, _bouncescale, or _bouncecolorscale semantics as an equivalent radiosity solver. This accounts for a missing/mismatched bounced-colour field, not yet for the historical lack of direct-light tint.
