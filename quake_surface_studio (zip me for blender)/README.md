@@ -1,3 +1,9 @@
+## 0.21.43 — Persistent Eevee shadow proxy
+
+The Eevee chart baker now builds its Quake-policy-filtered shadow proxy once per bake and reuses it across charts. A face-domain Boolean attribute plus a small Geometry Nodes Delete Geometry modifier excludes the current receiver chart for each render. The static inline-model and surface-policy classification is no longer repeated, and the full shadow mesh is no longer reconstructed through BMesh for every chart. Existing per-chart self-shadow exclusion, original BSP material slots, shadow visibility and transactional atlas commit remain in place.
+
+New diagnostics split one-time proxy build time from per-chart mask-update time. CI verifies the pure exclusion-mask logic and source-level build/update contract; Blender 5.3 Eevee render-time behavior and performance improvement still require runtime testing.
+
 # SLOPGATE 0.21.42
 
 ## 0.21.42 — persist Eevee bake attempt diagnostics

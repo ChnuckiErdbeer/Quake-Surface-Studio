@@ -1647,3 +1647,38 @@ If the Text block is unavailable, the attempt report sidecar is \`eevee_bake_att
 - Downloaded ZIP verified: **59 entries**, no corrupt member, package root \`quake_surface_studio/__init__.py\`, package manifest and \`ADDON_VERSION\` both 0.21.42, and diagnostic recorder present. Artifact digest reported by Actions matches the local SHA-256.
 - The CI workflow does not launch Blender. Eevee runtime, full-map E1M1 completion, performance, output visual parity and BSP/engine export remain unverified.
 
+
+## 2026-12-20 — SLOPGATE 0.21.43 persistent Eevee shadow proxy
+
+### User runtime profile on 0.21.42
+
+The user ran a selective Eevee bake on Blender 5.3.0 with only_selected_faces=True:
+
+- Completed and committed successfully: **396/396 receiver luxels across 4 charts**.
+- Attempt elapsed time: **21.318 seconds**; backend time recorded in the regular diagnostics: **20.69 seconds**.
+- Coverage-corrected samples: 299; reported mean: 0.006562.
+- Stage timings: chart setup 13.980751 s; shadow proxy construction 13.921289 s (included within chart setup); rendering and EXR writing 5.581219 s; scene clone/compositor 0.089922 s; EXR loading 0.002331 s; pixel readback 0.000067 s; sample validation/atlas work 0.005222 s; cleanup 1.022400 s.
+- A separate selective Cycles run reported 520/520 raw luxels across 19 faces, two diffuse bounces, and 64.1 seconds total (Cycles operator 58.57 s). These Eevee/Cycles scopes and lighting contributions are not equivalent, so this is not a like-for-like quality benchmark.
+- The evidence isolates repeated per-chart shadow-proxy construction as the dominant measured Eevee cost. Rendering itself is the next-largest stage. The profile does not quantify the full-map run.
+
+### 0.21.43 implementation
+
+- Replaces repeated per-chart BMesh shadow-proxy reconstruction with a persistent proxy mesh created once per Eevee bake.
+- Computes Quake inline-model and surface-policy keep rules once per bake.
+- The proxy mesh restores original BSP material slots and retains copied mesh attributes.
+- A FACE-domain Boolean attribute (qss_eevee_shadow_exclude) is read by a Geometry Nodes Delete Geometry modifier. The attribute combines the static Quake-policy exclusion mask with the active chart's receiver-face exclusion.
+- Each chart updates the Boolean mask in place with foreach_set; it does not rebuild or delete the proxy object/mesh.
+- The visible capture mesh remains non-shadow-casting; the persistent proxy remains camera-invisible and shadow-visible.
+- Adds separate shadow_proxy_build_seconds and shadow_proxy_update_seconds timings while retaining aggregate shadow_proxy_seconds.
+- Keeps receiver AOV validation, the 1/32 minimum coverage floor, chart geometry/sample placement, compositor capture, Cycles bake, Quake Direct solver, and transactional production-atlas commit unchanged.
+- Adds standalone tests for the static-policy/per-chart exclusion mask and source-contract checks for one proxy build plus per-chart updates.
+
+### Verification boundary / required runtime acceptance
+
+- Candidate add-on version: **0.21.43**.
+- Source branch remains perf/eevee-chart-capture; PR #8 remains draft and targets feature/eevee-chart-lightmap-bake. The active feature baseline is not modified.
+- CI, source commit, installer artifact and checksum are recorded below after the run.
+- Standalone CI cannot execute Blender Geometry Nodes evaluation or Eevee shadow rendering. Blender 5.3 runtime confirmation is required for: node modifier evaluation in render, exact shadow parity, selected-bake completion, and timing comparison.
+- First runtime check should repeat the same four-chart selection used for the 0.21.42 profile. Compare shadow_proxy_build_seconds, shadow_proxy_update_seconds, render_and_write_seconds, and total time. Inspect the baked result for shadow parity before attempting the full E1M1 bake.
+- Do not claim a measured speedup or full-map completion until the user reports those results.
+

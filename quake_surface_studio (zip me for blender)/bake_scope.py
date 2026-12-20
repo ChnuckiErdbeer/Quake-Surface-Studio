@@ -395,6 +395,24 @@ def scale_rgba_regions(pixels, image_width: int, image_height: int, rectangles, 
     return changed
 
 
+
+def eevee_shadow_exclusion_mask(keep_mask, excluded_receiver_face_indices=()):
+    """Combine static shadow-policy inclusion with per-chart receiver exclusions.
+
+    keep_mask is computed once from Quake model and surface policy. The
+    returned face-domain mask is True for geometry removed from the shadow
+    proxy, either by that static policy or by the active receiver chart.
+    """
+    exclusion_mask = [not bool(keep) for keep in keep_mask]
+    for raw_index in excluded_receiver_face_indices:
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= index < len(exclusion_mask):
+            exclusion_mask[index] = True
+    return exclusion_mask
+
 __all__ = [
     "resolve_target_faces",
     "face_luxel_rectangles",
@@ -402,4 +420,5 @@ __all__ = [
     "merge_rgba_regions",
     "dilate_rgba_gutters",
     "collapse_rgba_luxel_blocks",
+    "eevee_shadow_exclusion_mask",
 ]

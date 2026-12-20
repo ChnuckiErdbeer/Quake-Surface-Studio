@@ -18,6 +18,7 @@ class EeveeBakeAttemptDiagnosticsContractTests(unittest.TestCase):
         self.assertIn("eevee_bake_attempt.txt", source)
         for stage in (
             "shadow_proxy_build",
+            "shadow_proxy_update",
             "render_and_write",
             "pixel_readback",
             "sample_validation_and_atlas",
@@ -32,6 +33,38 @@ class EeveeBakeAttemptDiagnosticsContractTests(unittest.TestCase):
         self.assertIn("attempt.fail(exc, traceback.format_exc())", source)
         self.assertIn("attempt.complete(result)", source)
 
+
+
+class EeveePersistentShadowProxyContractTests(unittest.TestCase):
+    def test_static_policy_mask_and_chart_receiver_mask_combine(self):
+        self.assertEqual(
+            bake_scope.eevee_shadow_exclusion_mask(
+                [True, True, False, True, False],
+                [1, 3, 3, -1, 99, "not-an-index"],
+            ),
+            [False, True, True, True, True],
+        )
+
+    def test_backend_builds_one_shadow_proxy_then_updates_per_chart(self):
+        root = Path(__file__).resolve().parent.parent
+        source = (root / "eevee_lightmap_bake.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        bake_function = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "bake_world_charts"
+        )
+        calls = [
+            node.func.id for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        self.assertEqual(calls.count("_build_eevee_shadow_proxy"), 1)
+        self.assertEqual(calls.count("_update_eevee_shadow_proxy"), 1)
+        self.assertIn("GeometryNodeDeleteGeometry", source)
+        self.assertIn("GeometryNodeInputNamedAttribute", source)
+        self.assertIn('domain="FACE"', source)
+        self.assertIn("attribute.data.foreach_set", source)
+        self.assertNotIn("bmesh.from_mesh", source)
+        self.assertNotIn("cleanup_chart_shadow_proxy", source)
 
 class SelectiveBakeScopeTests(unittest.TestCase):
     def test_bake_luxel_values_are_assigned_before_nonfinite_validation(self):

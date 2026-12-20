@@ -2,6 +2,10 @@
 
 ## Current development build
 
+SLOPGATE **0.21.43** — isolated Eevee persistent shadow-proxy optimization candidate on perf/eevee-chart-capture.
+
+The measured 0.21.42 selective Eevee run completed 396/396 luxels across 4 charts in 21.32 seconds. Its profile spent 13.92 seconds constructing shadow proxies, with 5.58 seconds rendering/writing EXRs. Version 0.21.43 replaces per-chart BMesh proxy reconstruction with one policy-filtered Geometry Nodes shadow proxy and a per-chart face exclusion mask. This preserves current-chart receiver exclusion and Quake surface/model shadow policies. No full-map speedup or Blender runtime pass is claimed until tested in Blender 5.3.
+
 SLOPGATE **0.21.42** — isolated Eevee bake diagnostics candidate on `perf/eevee-chart-capture`.
 
 The active feature baseline remains `feature/eevee-chart-lightmap-bake` (0.21.36); PR #8 keeps the performance/diagnostics experiment isolated from that branch. SLOPGATE 0.21.42 adds persistent per-chart progress and full exception reporting for Blender 5.3 Eevee tests. It does not change the 1/32 receiver-coverage floor, chart sampling, shadow policy, Cycles bake, Quake Direct solver, or transactional atlas commit.

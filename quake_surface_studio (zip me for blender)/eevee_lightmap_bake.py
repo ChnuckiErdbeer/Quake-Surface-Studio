@@ -20,7 +20,6 @@ from mathutils import Matrix, Vector
 
 from . import bake_scope, bsp, lightmap_export, surface_policy
 
-import bmesh
 
 
 AOV_NAME = "QSS_ChartTarget"
@@ -1628,15 +1627,60 @@ def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, c
     }, sort_keys=True)
 
 
+
+SHADOW_EXCLUSION_ATTRIBUTE = "qss_eevee_shadow_exclude"
+
+
+def _make_eevee_shadow_exclusion_node_group(created_node_groups):
+    """Create a Geometry Nodes modifier that removes excluded shadow faces."""
+    tree = bpy.data.node_groups.new(
+        "QSS Eevee Persistent Shadow Exclusion [Temporary]",
+        "GeometryNodeTree",
+    )
+    try:
+        # Blender 4.0+ exposes node-group sockets through the interface;
+        # retain compatibility with the legacy socket collections as well.
+        if hasattr(tree, "interface"):
+            tree.interface.new_socket(
+                name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+            )
+            tree.interface.new_socket(
+                name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+            )
+        else:
+            tree.inputs.new("NodeSocketGeometry", "Geometry")
+            tree.outputs.new("NodeSocketGeometry", "Geometry")
+
+        group_input = tree.nodes.new("NodeGroupInput")
+        group_output = tree.nodes.new("NodeGroupOutput")
+        named_attribute = tree.nodes.new("GeometryNodeInputNamedAttribute")
+        named_attribute.data_type = "BOOLEAN"
+        named_attribute.inputs["Name"].default_value = SHADOW_EXCLUSION_ATTRIBUTE
+
+        delete_geometry = tree.nodes.new("GeometryNodeDeleteGeometry")
+        delete_geometry.domain = "FACE"
+
+        tree.links.new(group_input.outputs["Geometry"], delete_geometry.inputs["Geometry"])
+        tree.links.new(named_attribute.outputs["Attribute"], delete_geometry.inputs["Selection"])
+        tree.links.new(delete_geometry.outputs["Geometry"], group_output.inputs["Geometry"])
+    except Exception:
+        if tree.users == 0:
+            bpy.data.node_groups.remove(tree)
+        raise
+
+    created_node_groups.append(tree)
+    return tree
+
+
 def _build_eevee_shadow_proxy(
-    bsp_obj, capture_obj, capture_scene, created_meshes,
+    bsp_obj, capture_obj, capture_scene, created_meshes, created_node_groups,
     excluded_receiver_face_indices=(),
 ):
-    """Create camera-invisible, policy-filtered Eevee shadow geometry.
+    """Build one persistent policy-filtered Eevee shadow proxy for the bake.
 
-    The visible BSP copy is removed from shadow casting. This proxy retains
-    world-model faces and explicitly opted-in inline bmodels, while filtering
-    the current chart's receiver faces and non-blocking Quake surfaces.
+    Static Quake surface/model policy is evaluated once. A Geometry Nodes
+    modifier deletes faces marked by a face-domain Boolean attribute, allowing
+    each chart's receiver faces to be excluded without rebuilding the mesh.
     """
     source_mesh = capture_obj.data
     policy_mesh = bsp_obj.data
@@ -1668,45 +1712,42 @@ def _build_eevee_shadow_proxy(
 
     keep_mask, face_counts, policy_by_model, unmapped_ids = (
         bsp.eevee_shadow_proxy_face_mask(
-            model_ids,
-            surface_shadow_flags,
-            model_entities,
-            excluded_receiver_face_indices,
+            model_ids, surface_shadow_flags, model_entities, ()
         )
     )
-
-    bm = bmesh.new()
-    try:
-        bm.from_mesh(source_mesh)
-        bm.faces.ensure_lookup_table()
-        bm.faces.index_update()
-        if len(bm.faces) != len(keep_mask):
-            raise RuntimeError(
-                "Eevee shadow proxy face count does not match the capture mesh."
-            )
-
-        for face in bm.faces:
-            # The capture mesh's visible material slots are reassigned for
-            # every chart. Restore the original BSP slot on the temporary
-            # proxy before conversion so shadow materials remain stable.
-            face.material_index = int(policy_mesh.polygons[face.index].material_index)
-        for face in list(bm.faces):
-            if not keep_mask[face.index]:
-                bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
-
-        proxy_mesh = bpy.data.meshes.new(source_mesh.name + "_QSS_EEVEE_SHADOWS")
-        bm.to_mesh(proxy_mesh)
-        proxy_mesh.update()
-    finally:
-        bm.free()
-
-    proxy = bpy.data.objects.new(
-        capture_obj.name + "_QSS_SHADOW_PROXY", proxy_mesh
+    base_keep_mask = tuple(bool(value) for value in keep_mask)
+    exclusion_mask = bake_scope.eevee_shadow_exclusion_mask(
+        base_keep_mask, excluded_receiver_face_indices
     )
-    capture_scene.collection.objects.link(proxy)
-    proxy.matrix_world = capture_obj.matrix_world.copy()
+
+    # Keep source topology/attributes but restore original BSP material slots;
+    # the visible capture mesh remains free to use its AOV material variants.
+    proxy_mesh = source_mesh.copy()
+    proxy_mesh.name = source_mesh.name + "_QSS_EEVEE_SHADOWS"
+    created_meshes.append(proxy_mesh)
+    proxy_mesh.materials.clear()
     for material in policy_mesh.materials:
         proxy_mesh.materials.append(material)
+    original_material_indices = [int(poly.material_index) for poly in policy_mesh.polygons]
+    proxy_mesh.polygons.foreach_set("material_index", original_material_indices)
+
+    existing_attribute = proxy_mesh.attributes.get(SHADOW_EXCLUSION_ATTRIBUTE)
+    if existing_attribute is not None:
+        proxy_mesh.attributes.remove(existing_attribute)
+    exclusion_attribute = proxy_mesh.attributes.new(
+        name=SHADOW_EXCLUSION_ATTRIBUTE, type="BOOLEAN", domain="FACE"
+    )
+    exclusion_attribute.data.foreach_set("value", exclusion_mask)
+    proxy_mesh.update()
+
+    node_group = _make_eevee_shadow_exclusion_node_group(created_node_groups)
+    proxy = bpy.data.objects.new(capture_obj.name + "_QSS_SHADOW_PROXY", proxy_mesh)
+    capture_scene.collection.objects.link(proxy)
+    proxy.matrix_world = capture_obj.matrix_world.copy()
+    modifier = proxy.modifiers.new(
+        "QSS Eevee Chart Shadow Exclusion [Temporary]", "NODES"
+    )
+    modifier.node_group = node_group
 
     # The original mesh remains camera-visible but cannot cast any shadows.
     # The proxy is invisible to the camera and contributes only approved shadows.
@@ -1719,14 +1760,17 @@ def _build_eevee_shadow_proxy(
         proxy.visible_glossy = False
     if hasattr(proxy, "visible_transmission"):
         proxy.visible_transmission = False
-    created_meshes.append(proxy_mesh)
 
     return {
         "object": proxy,
+        "mesh": proxy_mesh,
+        "exclusion_attribute": exclusion_attribute,
+        "base_keep_mask": base_keep_mask,
+        "base_shadow_proxy_faces": face_counts["kept"],
         "world_model_faces_source": sum(1 for value in model_ids if value == 0),
         "shadow_proxy_faces": face_counts["kept"],
         "inline_faces_excluded_by_policy": face_counts["inline_model_faces_excluded"],
-        "receiver_faces_excluded": face_counts["receiver_faces_excluded"],
+        "receiver_faces_excluded": 0,
         "surface_policy_faces_excluded": face_counts["surface_policy_faces_excluded"],
         "inline_model_policies": policy_by_model,
         "unmapped_inline_model_ids": sorted(unmapped_ids),
@@ -1734,7 +1778,37 @@ def _build_eevee_shadow_proxy(
             model_id for model_id in set(model_ids)
             if model_id == 0 or policy_by_model.get(model_id) == "all"
         ),
+        "method": "GEOMETRY_NODES_PERSISTENT",
     }
+
+
+def _update_eevee_shadow_proxy(proxy_report, excluded_receiver_face_indices):
+    """Update chart receiver exclusions on the persistent shadow proxy."""
+    if not proxy_report:
+        raise RuntimeError("The persistent Eevee shadow proxy is not initialized.")
+    exclusion_mask = bake_scope.eevee_shadow_exclusion_mask(
+        proxy_report["base_keep_mask"], excluded_receiver_face_indices
+    )
+    attribute = proxy_report["exclusion_attribute"]
+    if len(attribute.data) != len(exclusion_mask):
+        raise RuntimeError("Eevee shadow exclusion attribute has a stale face count.")
+    attribute.data.foreach_set("value", exclusion_mask)
+
+    proxy_mesh = proxy_report["mesh"]
+    proxy_mesh.update()
+    proxy_report["object"].update_tag(refresh={"DATA"})
+
+    excluded_indices = {
+        int(index) for index in excluded_receiver_face_indices
+        if 0 <= int(index) < len(exclusion_mask)
+    }
+    receiver_shadow_faces = sum(
+        1 for index in excluded_indices if proxy_report["base_keep_mask"][index]
+    )
+    proxy_report["receiver_faces_excluded"] = len(excluded_indices)
+    proxy_report["shadow_proxy_faces"] = (
+        int(proxy_report["base_shadow_proxy_faces"]) - receiver_shadow_faces
+    )
 
 
 def _clone_map_to_capture_scene(
@@ -1749,6 +1823,7 @@ def _clone_map_to_capture_scene(
     created_cameras = []
     created_curves = []
     created_worlds = []
+    created_node_groups = []
     compositor_tree = None
 
     try:
@@ -1817,6 +1892,7 @@ def _clone_map_to_capture_scene(
                 cloned_objects[bsp_obj],
                 capture_scene,
                 created_meshes,
+                created_node_groups,
                 excluded_receiver_face_indices=target_polygon_indices,
             )
 
@@ -1829,6 +1905,7 @@ def _clone_map_to_capture_scene(
             "cameras": created_cameras,
             "curves": created_curves,
             "worlds": created_worlds,
+            "node_groups": created_node_groups,
             "compositor": compositor_tree,
             "shadow_policy": shadow_policy_report,
             "shadow_proxy": (
@@ -1846,6 +1923,7 @@ def _clone_map_to_capture_scene(
             "cameras": created_cameras,
             "curves": created_curves,
             "worlds": created_worlds,
+            "node_groups": created_node_groups,
             "compositor": compositor_tree,
         })
         raise
@@ -2319,29 +2397,6 @@ def _draw_report(self, context):
         self.layout.label(text=line)
 
 
-def cleanup_chart_shadow_proxy(state):
-    """Remove only the disposable shadow proxy for the chart just captured."""
-    proxy = state.get("shadow_proxy")
-    if proxy is None:
-        return
-    proxy_mesh = getattr(proxy, "data", None)
-    try:
-        bpy.data.objects.remove(proxy, do_unlink=True)
-    except (ReferenceError, RuntimeError):
-        pass
-    if proxy_mesh is not None and getattr(proxy_mesh, "users", 1) == 0:
-        try:
-            bpy.data.meshes.remove(proxy_mesh)
-        except (ReferenceError, RuntimeError):
-            pass
-    try:
-        state.get("meshes", []).remove(proxy_mesh)
-    except (ValueError, ReferenceError):
-        pass
-    state["shadow_proxy"] = None
-    state["shadow_policy"] = None
-
-
 def cleanup_capture_scene(state):
     if not state:
         return
@@ -2367,6 +2422,7 @@ def cleanup_capture_scene(state):
         ("cameras", state.get("cameras", ())),
         ("curves", state.get("curves", ())),
         ("worlds", state.get("worlds", ())),
+        ("node_groups", state.get("node_groups", ())),
     ):
         datablocks = getattr(bpy.data, collection_name)
         for datablock in values:
@@ -2488,6 +2544,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         "chart_frame_seconds": 0.0,
         "scene_clone_and_compositor_seconds": 0.0,
         "shadow_proxy_seconds": 0.0,
+        "shadow_proxy_build_seconds": 0.0,
+        "shadow_proxy_update_seconds": 0.0,
         "chart_setup_seconds": 0.0,
         "render_and_write_seconds": 0.0,
         "exr_load_seconds": 0.0,
@@ -2531,6 +2589,18 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         progress.update(stage="chart_frame", stage_timings=stage_timings)
 
     try:
+        if progress is not None:
+            progress.update(stage="shadow_proxy_build", stage_timings=stage_timings)
+        proxy_build_started = time.perf_counter()
+        proxy_report = _build_eevee_shadow_proxy(
+            obj, capture_obj, scene, state["meshes"], state["node_groups"],
+            excluded_receiver_face_indices=(),
+        )
+        state["shadow_policy"] = proxy_report
+        state["shadow_proxy"] = proxy_report["object"]
+        proxy_build_elapsed = time.perf_counter() - proxy_build_started
+        stage_timings["shadow_proxy_build_seconds"] += proxy_build_elapsed
+        stage_timings["shadow_proxy_seconds"] += proxy_build_elapsed
         for chart_index, chart in enumerate(charts, start=1):
             if progress is not None:
                 progress.update(
@@ -2547,21 +2617,18 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
             )
             stage_timings["chart_frame_seconds"] += time.perf_counter() - frame_started
             if progress is not None:
-                progress.update(stage="shadow_proxy_build", stage_timings=stage_timings)
+                progress.update(stage="shadow_proxy_update", stage_timings=stage_timings)
 
             images = []
             try:
                 chart_setup_started = time.perf_counter()
-                proxy_started = time.perf_counter()
-                proxy_report = _build_eevee_shadow_proxy(
-                    obj, capture_obj, scene, state["meshes"],
-                    excluded_receiver_face_indices=set(chart["polygon_indices"]),
+                proxy_update_started = time.perf_counter()
+                _update_eevee_shadow_proxy(
+                    state["shadow_policy"], chart["polygon_indices"]
                 )
-                state["shadow_policy"] = proxy_report
-                state["shadow_proxy"] = proxy_report["object"]
-                stage_timings["shadow_proxy_seconds"] += (
-                    time.perf_counter() - proxy_started
-                )
+                proxy_update_elapsed = time.perf_counter() - proxy_update_started
+                stage_timings["shadow_proxy_update_seconds"] += proxy_update_elapsed
+                stage_timings["shadow_proxy_seconds"] += proxy_update_elapsed
                 if progress is not None:
                     progress.update(stage="chart_material_setup", stage_timings=stage_timings)
 
@@ -2784,7 +2851,6 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                 cleanup_started = time.perf_counter()
                 for image_data in images:
                     _remove_image(image_data)
-                cleanup_chart_shadow_proxy(state)
                 stage_timings["cleanup_seconds"] += (
                     time.perf_counter() - cleanup_started
                 )
