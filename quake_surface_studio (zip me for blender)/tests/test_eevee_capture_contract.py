@@ -11,25 +11,39 @@ def read_source(name):
 
 
 class EeveeIlluminationCaptureContractTests(unittest.TestCase):
-    def test_production_receiver_material_is_neutral_white_diffuse(self):
+    def test_neutral_receiver_copies_source_and_whitens_only_diffuse_albedo(self):
         source = read_source("eevee_lightmap_bake.py")
         start = source.index("def _make_neutral_illumination_aov_material(")
         end = source.index("\ndef ", start + 5)
         helper = source[start:end]
-        self.assertIn('principled.inputs["Base Color"].default_value = (1.0, 1.0, 1.0, 1.0)', helper)
+        self.assertIn("material = source_material.copy()", helper)
+        self.assertIn("for link in list(base_socket.links)", helper)
+        self.assertIn("base_socket.default_value = (1.0, 1.0, 1.0, 1.0)", helper)
         self.assertIn('principled.inputs["Roughness"].default_value = 1.0', helper)
         self.assertIn('principled.inputs["Metallic"].default_value = 0.0', helper)
         self.assertIn('aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)', helper)
-        self.assertIn('material.surface_render_method = "OPAQUE"', helper)
+
+    def test_neutral_receiver_preserves_source_alpha_and_transparency_settings(self):
+        source = read_source("eevee_lightmap_bake.py")
+        start = source.index("def _make_neutral_illumination_aov_material(")
+        end = source.index("\ndef ", start + 5)
+        helper = source[start:end]
+        self.assertIn("source_material.copy()", helper)
+        self.assertIn("Do not change material.surface_render_method, blend_method, Principled", helper)
+        self.assertIn("Alpha, or links into Alpha", helper)
+        self.assertNotIn('material.surface_render_method = "OPAQUE"', helper)
+        self.assertNotIn('material.blend_method = "OPAQUE"', helper)
+        self.assertNotIn('alpha.default_value = 1.0', helper)
 
     def test_production_capture_does_not_bake_base_texture_into_lightmap(self):
         source = read_source("eevee_lightmap_bake.py")
         start = source.index("def bake_world_charts(")
         end = source.index("\ndef ", start + 5)
         bake = source[start:end]
-        self.assertIn('_make_neutral_illumination_aov_material(state["materials"])', bake)
-        self.assertIn("capture_mesh.materials.append(receiver_material)", bake)
-        self.assertIn("material_index = 1", bake)
+        self.assertIn("source_materials_by_slot = list(capture_mesh.materials)", bake)
+        self.assertIn("_make_neutral_illumination_aov_material(", bake)
+        self.assertIn("receiver_materials_by_slot[source_slot]", bake)
+        self.assertIn("slot_to_material_index[source_slot]", bake)
         self.assertNotIn("_make_realtime_material_aov_copy(", bake)
 
     def test_legacy_texture_material_probe_remains_diagnostic_only(self):

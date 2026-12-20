@@ -1262,56 +1262,53 @@ def _make_known_diffuse_aov_material(created_materials):
     return material
 
 
-def _make_neutral_illumination_aov_material(created_materials):
-    """Build an albedo-free, opaque white diffuse receiver for lightmap capture.
+def _make_neutral_illumination_aov_material(source_material, created_materials):
+    """Copy a Quake material while removing albedo from its light response.
 
-    The production Eevee atlas stores illumination only. Original Quake albedo
-    is multiplied into that atlas later by the shared Original/Baked preview
-    material, so it must not be present in this capture shader.
+    The copied material keeps its original render method, alpha inputs and
+    transparency network. Only the diffuse Base Color is replaced with white,
+    so the Eevee atlas stores illumination without destroying masked/transparent
+    surface behaviour. The shared Baked preview applies Quake albedo later.
     """
-    material = bpy.data.materials.new(
-        "QSS Eevee White Illumination Receiver [Temporary]"
-    )
+    if source_material is None:
+        raise RuntimeError("source material slot is empty")
+    material = source_material.copy()
+    material.name = f"{source_material.name}_QSS_NEUTRAL_ILLUMINATION"
     material.use_nodes = True
-    nodes = material.node_tree.nodes
-    nodes.clear()
-
-    principled = nodes.new("ShaderNodeBsdfPrincipled")
-    principled.name = "QSS Neutral White Diffuse Receiver"
-    principled.inputs["Base Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    tree = material.node_tree
+    if tree is None:
+        raise RuntimeError("source material has no node tree")
+    principled = _find_surface_principled(material)
+    if principled is None:
+        raise RuntimeError("could not identify the active Principled BSDF")
+    base_socket = principled.inputs.get("Base Color")
+    if base_socket is None:
+        raise RuntimeError("Principled BSDF has no Base Color socket")
+    for link in list(base_socket.links):
+        tree.links.remove(link)
+    base_socket.default_value = (1.0, 1.0, 1.0, 1.0)
     principled.inputs["Roughness"].default_value = 1.0
     principled.inputs["Metallic"].default_value = 0.0
-    alpha = principled.inputs.get("Alpha")
-    if alpha is not None:
-        alpha.default_value = 1.0
     for socket_name in ("Specular IOR Level", "Specular"):
         socket = principled.inputs.get(socket_name)
         if socket is not None:
             socket.default_value = 0.0
     emission = principled.inputs.get("Emission Color") or principled.inputs.get("Emission")
     if emission is not None:
+        for link in list(emission.links):
+            tree.links.remove(link)
         emission.default_value = (0.0, 0.0, 0.0, 1.0)
     emission_strength = principled.inputs.get("Emission Strength")
     if emission_strength is not None:
         emission_strength.default_value = 0.0
 
-    output = nodes.new("ShaderNodeOutputMaterial")
-    material.node_tree.links.new(
-        principled.outputs["BSDF"], output.inputs["Surface"]
-    )
-    aov = nodes.new("ShaderNodeOutputAOV")
+    aov = tree.nodes.new("ShaderNodeOutputAOV")
     aov.name = "QSS Neutral Receiver Target AOV"
     aov.aov_name = AOV_NAME
     aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
-    try:
-        material.surface_render_method = "OPAQUE"
-    except (AttributeError, TypeError, ValueError):
-        pass
-    try:
-        material.blend_method = "OPAQUE"
-    except (AttributeError, TypeError, ValueError):
-        pass
-    material.node_tree.update_tag()
+    # Do not change material.surface_render_method, blend_method, Principled
+    # Alpha, or links into Alpha: retain the original Quake transparency.
+    tree.update_tag()
     created_materials.append(material)
     return material
 
@@ -2628,7 +2625,8 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
     capture_mesh = capture_obj.data
     capture_obj.visible_shadow = False
     camera_hidden = _make_camera_hidden_material(state["materials"])
-    receiver_material = _make_neutral_illumination_aov_material(state["materials"])
+    source_materials_by_slot = list(capture_mesh.materials)
+    receiver_materials_by_slot = {}
     view_layer = scene.view_layers[0]
     aov = view_layer.aovs.add()
     aov.name = AOV_NAME
@@ -2708,19 +2706,35 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
                 target_indices = set(chart["polygon_indices"])
                 capture_mesh.materials.clear()
                 capture_mesh.materials.append(camera_hidden)
-                capture_mesh.materials.append(receiver_material)
+                slot_to_material_index = {}
                 for polygon_index, source_polygon in enumerate(mesh.polygons):
                     if polygon_index in target_indices:
                         source_slot = int(source_polygon.material_index)
                         source_material = (
-                            mesh.materials[source_slot]
-                            if 0 <= source_slot < len(mesh.materials) else None
+                            source_materials_by_slot[source_slot]
+                            if 0 <= source_slot < len(source_materials_by_slot)
+                            else None
                         )
                         if source_material is None:
                             raise RuntimeError(
                                 f"Receiver face {polygon_index} has no source material."
                             )
-                        capture_mesh.polygons[polygon_index].material_index = 1
+                        if source_slot not in receiver_materials_by_slot:
+                            receiver_materials_by_slot[source_slot] = (
+                                _make_neutral_illumination_aov_material(
+                                    source_material, state["materials"]
+                                )
+                            )
+                        if source_slot not in slot_to_material_index:
+                            capture_mesh.materials.append(
+                                receiver_materials_by_slot[source_slot]
+                            )
+                            slot_to_material_index[source_slot] = (
+                                len(capture_mesh.materials) - 1
+                            )
+                        capture_mesh.polygons[polygon_index].material_index = (
+                            slot_to_material_index[source_slot]
+                        )
                     else:
                         capture_mesh.polygons[polygon_index].material_index = 0
 
