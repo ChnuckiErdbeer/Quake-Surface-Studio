@@ -1735,3 +1735,38 @@ The user's lighting comparison ranked the original ericw result as intended; Eev
 - No Blender executable is available in this environment. No Blender 5.3 render test has been run; user must validate the neutral Eevee receiver and the direct-light RGB path.
 - PR #8 remains draft against feature/eevee-chart-lightmap-bake; active feature baseline is untouched.
 
+
+
+## 2026-12-20 — SLOPGATE 0.21.45 alpha-preserving Eevee bake correction
+
+### Why Eevee lightmaps were nearly black
+
+- Old capture created a realtime material copy that connected the Quake base texture to Principled Base Color. Combined capture therefore included albedo × illumination. The Baked preview already multiplies base texture by lightmap, resulting in albedo² × illumination.
+- 0.21.44 introduced a neutral white receiver, separating captured illumination from Quake albedo.
+- 0.21.45 refines that correction to avoid breaking transparent/masked surfaces: it copies each source material slot and whitens only Principled Base Color. It leaves original render method, Alpha input/default, alpha links and transparency nodes untouched. It also zeroes specular and emission, makes the diffuse response matte (roughness 1, metallic 0), and adds the white AOV.
+- A per-source-slot cache reuses neutral copies across charts. Only the active chart's receiver faces use those materials; other faces are camera-hidden. The shadow proxy and Quake shadow policies are untouched.
+- Keeps the 1/32 coverage floor, exact luxel grid, Compositor Combined + coverage AOV, validation, and transactional production-atlas commit. Cycles and Quake Direct paths are unchanged.
+
+### Quake colour data versus .lit
+
+- Individual emitter RGB lives in BSP entity text. The documented ericw syntax is _color "r g b" for tint and light "n" for scalar intensity; _color defaults to white if omitted. The add-on also retains compatibility parsing for RGB-prefixed light strings.
+- The finished RGB lightmap luxels are separate: QLIT v1 sibling .lit file (QLIT header, version, then triplet per classic LIGHTING sample) or BSPX RGBLIGHTING. SLOPGATE's resolver prefers BSPX RGBLIGHTING, then a valid .lit sidecar.
+- Historical source archive, Nov 8 2026: the calibration map had a blue _color "0 0 1" point light and a red _color "0.6666667 0 0" point light. Blender 5.2 diagnostics recorded those same blue/red values in imported Light datablocks and source atlas chroma on 38/38 faces, yet the report said the native light preview had no colour. The missing live hue is therefore not explained by absent entity RGB or absent .lit data in that test map.
+
+### Remaining colour investigation
+
+- _import_bsp_entities() assigns normalized entity RGB to light_data.color; _apply_quake_light_energy_scale() adjusts energy/range/softness but does not modify colour.
+- Checked Blender 5.3 source (intern/cycles/blender/light.cpp, source/blender/draw/engines/eevee/eevee_light.cc, source/blender/blenkernel/intern/light.cc): both Eevee and Cycles use Light.color; Cycles multiplies by temperature_color only when LA_USE_TEMPERATURE is set. No source-level direct-light RGB erasure has been identified. 0.21.44/0.21.45 diagnostics expose raw entity colour, source key, actual Light.color and temperature flag.
+- Native Eevee does not compute diffuse GI. Native Cycles uses Blender diffuse bounces, not the ericw compiler's exact radiosity model. Worldspawn _bounce, _bouncescale, and _bouncecolorscale are parsed but are not emulated in native preview/bake. This explains missing or different bounced coloured fill but does not explain the historic absence of direct tint.
+- The importer currently handles primary _sunlight/_sun_light and _sunlight_color/_sun_color, but does not implement all additional ericw _sunlight2/_sunlight3 dome light and _minlight_color features. Those are separate missing ambient/fill contributions.
+- Required next test in Blender 5.3: neutral matte receiver + synthetic red/blue lights, render and measure linear Combined in Eevee and Cycles, then repeat with an actual imported colored light. Inspect Light.color, use_temperature, Light node tree and sampled pixels. Do not claim direct hue fixed until this renders as expected.
+- No Blender executable is available in CI/container, so this build's Blender runtime is not yet validated.
+
+### 0.21.45 build and installer
+
+- Code commit: 24d7d09a79a034c435e2c49c8bc528069a8eef44.
+- Push workflow [50621041187](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50621041187) succeeded: compileall, **376 tests passed, 2 skipped**, version check, package assembly and upload.
+- Artifact [17363792153](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50621041187/artifacts/17363792153), 389,459 bytes; SHA-256 fb4da3e69c1fd0d09348ac6643f8f88bc0609b111a38ca45e228a0dfc8d9c9af.
+- Downloaded ZIP verified 60 entries, correct root quake_surface_studio/__init__.py, no corrupt member, both add-on version declarations 0.21.45. Independent extracted-package compileall and unittest discover: 376 tests passed, 2 skipped. BSP export integrity and external QLIT v1 sidecar validation passed.
+- Draft PR #8 continues to target feature/eevee-chart-lightmap-bake; performance/capture changes remain isolated on perf/eevee-chart-capture. Active feature baseline untouched.
+

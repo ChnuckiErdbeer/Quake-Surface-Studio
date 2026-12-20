@@ -4,6 +4,35 @@ The Eevee chart baker now builds its Quake-policy-filtered shadow proxy once per
 
 New diagnostics split one-time proxy build time from per-chart mask-update time. CI verifies the pure exclusion-mask logic and source-level build/update contract; Blender 5.3 Eevee render-time behavior and performance improvement still require runtime testing.
 
+# SLOPGATE 0.21.45
+
+## 0.21.45 — alpha-preserving neutral Eevee illumination capture
+
+- Refines the 0.21.44 black-bake correction: rather than replacing every receiver with an opaque white material, production capture now copies the source Quake material per slot and whitens only its Principled diffuse Base Color.
+- Preserves the source material's render method, transparency/masked shader network, Principled Alpha value and links into Alpha. The neutral copy uses roughness 1.0, metallic 0.0, zero specular and zero emission; it adds the white target AOV.
+- Caches one neutral receiver material per original material slot across chart renders. Only current-chart receiver faces use the matching neutral copy; non-target faces remain camera-hidden.
+- The Combined render now stores illumination without multiplying source texture albedo. The shared Baked preview multiplies Quake albedo into the lightmap once. This corrects the former albedo-squared result while preserving masked/transparent material behavior.
+- Keeps the persistent Quake-policy shadow proxy, chart sampling, receiver AOV/coverage correction, 1/32 coverage floor, geometry validation and transactional production-atlas commit unchanged. Cycles bake and Quake Direct are unchanged.
+- Entity RGB parsing and diagnostics from 0.21.44 remain: documented separate _color key, scalar light intensity, legacy RGB-prefixed light-string compatibility, raw colour/source and normalized Light.color on each imported lamp.
+
+### Quake colour format and remaining renderer gap
+
+- BSP entity text stores individual emitter RGB under the documented _color "r g b" key; light "n" normally holds scalar intensity. SLOPGATE also retains compatibility parsing for RGB-prefixed light strings.
+- Final RGB luxels are separate: QLIT v1 .lit sidecar, or BSPX RGBLIGHTING. Import prefers BSPX then validates the sibling .lit against classic LIGHTING sample count.
+- Historical November 8, 2026 diagnostics recorded blue and red Blender Light datablock colours from the BSP entities and a chromatic imported source atlas (38/38 faces), despite the report that native live preview showed no colour.
+- Current source inspection found no energy-scaling code that overwrites Light.color. Blender 5.3 source uses Light.color (multiplied by temperature only if use_temperature is enabled) in both Cycles light synchronization and Eevee light setup. The 0.21.44/0.21.45 diagnostics report actual light colour and temperature state.
+- Native Eevee has no diffuse GI. Native Cycles uses Blender diffuse bounces but does not emulate ericw's compiler _bounce/_bouncescale/_bouncecolorscale radiosity model. This explains a coloured-bounce fidelity gap, but the historical missing direct-light tint still needs a controlled Blender render to identify the exact stage.
+- ericw's additional worldspawn sunlight/dome/minimum-light colour keys are not completely imported yet; they are possible missing broad fill, distinct from the ordinary _color point-light path.
+- Next acceptance test: in Blender 5.3, render a neutral matte receiver with synthetic red and blue control lights in Eevee and Cycles, then repeat with one imported coloured lamp. Check Light.color, use_temperature, Light node tree and sampled linear Combined pixels. Do not claim direct tint is fixed until measured. No Blender executable is available in this CI/container environment.
+
+### 0.21.45 build verification
+
+- Code commit: 24d7d09a79a034c435e2c49c8bc528069a8eef44.
+- Push workflow [50621041187](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50621041187): compileall passed; **376 standalone tests passed, 2 skipped**; package version check, assembly and upload passed.
+- Installer artifact [17363792153](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50621041187/artifacts/17363792153), 389,459 bytes; SHA-256 fb4da3e69c1fd0d09348ac6643f8f88bc0609b111a38ca45e228a0dfc8d9c9af.
+- ZIP integrity verified: 60 entries; correct Blender install root; both add-on version declarations 0.21.45. Independent extracted-package compileall and unittest discovery: 376 tests passed, 2 skipped. Export integrity tooling also passed and validated an external QLIT v1 sidecar.
+- CI does not launch Blender. The 0.21.45 neutral receiver and alpha-preserving Eevee rendering still need a Blender 5.3 runtime test.
+
 # SLOPGATE 0.21.44
 
 ## 0.21.44 — neutral Eevee illumination capture and entity RGB diagnostics
