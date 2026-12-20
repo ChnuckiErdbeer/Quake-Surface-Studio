@@ -17,6 +17,56 @@ def scaled_quake_light_energy(quake_value: float, energy_scale: float) -> float:
     return magnitude * scale
 
 
+def parse_quake_light_value(raw_value) -> tuple[float, tuple[float, float, float] | None]:
+    """Parse ericw light values: intensity or RGB followed by intensity.
+
+    Supported forms are a scalar intensity, three RGB components, or RGB plus
+    intensity. The separate _color key takes priority over embedded RGB.
+    """
+    raw = str(raw_value if raw_value is not None else "300").replace(",", " ").split()
+    try:
+        values = [float(value) for value in raw]
+    except (TypeError, ValueError, OverflowError):
+        values = []
+    if len(values) >= 4:
+        return values[3], tuple(values[:3])
+    if len(values) == 3:
+        return 300.0, tuple(values)
+    if len(values) == 1:
+        return values[0], None
+    return 300.0, None
+
+
+def parse_quake_light_color(raw_color, embedded_color=None) -> tuple[float, float, float]:
+    """Normalize ericw RGB keys (0..1 or 0..255) to Blender light RGB."""
+    if raw_color:
+        try:
+            values = [
+                float(value)
+                for value in str(raw_color).replace(",", " ").split()[:3]
+            ]
+        except (TypeError, ValueError, OverflowError):
+            values = []
+    else:
+        try:
+            values = [float(value) for value in (embedded_color or ())]
+        except (TypeError, ValueError, OverflowError):
+            values = []
+    if len(values) < 3:
+        return (1.0, 1.0, 1.0)
+    scale = 255.0 if max(values) > 1.0 else 1.0
+    return tuple(max(0.0, min(1.0, value / scale)) for value in values[:3])
+
+
+def quake_light_color_source(raw_color, embedded_color=None) -> str:
+    """Describe which BSP entity field supplied an imported light's RGB."""
+    if raw_color:
+        return "_color"
+    if embedded_color is not None:
+        return "light RGB"
+    return "default white"
+
+
 def extract_rgb_samples(rgb_lighting: bytes, sample_offset: int, sample_count: int) -> list[tuple[int, int, int]]:
     """Extract RGB luxels at a BSP LIGHTING-byte offset.
 

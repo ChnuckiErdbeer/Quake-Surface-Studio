@@ -8,6 +8,7 @@ captures to temporary OpenEXR files without modifying the production atlas.
 """
 from __future__ import annotations
 
+import array
 import json
 import math
 import os
@@ -19,11 +20,141 @@ from mathutils import Matrix, Vector
 
 from . import bake_scope, bsp, lightmap_export, surface_policy
 
-import bmesh
 
 
 AOV_NAME = "QSS_ChartTarget"
 REPORT_NAME = "QSS Eevee Chart Capture Report"
+
+
+class EeveeBakeAttemptDiagnostics:
+    """Persist chart-level Eevee bake progress and the complete failure context."""
+
+    TEXT_NAME = "QSS Eevee Bake Attempt Diagnostics"
+
+    def __init__(self, obj):
+        self.obj = obj
+        self.started = time.perf_counter()
+        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S %z")
+        self.status = "RUNNING"
+        self.stage = "operator_preflight"
+        self.output_dir = ""
+        self.chart_count = 0
+        self.chart_index = 0
+        self.charts_completed = 0
+        self.captured_samples = 0
+        self.expected_samples = 0
+        self.coverage_corrected_luxels = 0
+        self.stage_timings = {}
+        self.error = ""
+        self.traceback_text = ""
+        self._write()
+
+    @property
+    def elapsed_seconds(self):
+        return max(0.0, time.perf_counter() - self.started)
+
+    @property
+    def progress_path(self):
+        return os.path.join(self.output_dir, "eevee_bake_attempt.txt") if self.output_dir else ""
+
+    def update(self, **values):
+        for name, value in values.items():
+            if name == "stage_timings":
+                self.stage_timings = {
+                    str(key): max(0.0, float(seconds))
+                    for key, seconds in dict(value or {}).items()
+                }
+            elif hasattr(self, name):
+                setattr(self, name, value)
+        self._write()
+
+    def fail(self, exc, traceback_text=""):
+        self.status = "FAILED"
+        self.error = f"{type(exc).__name__}: {exc}"
+        self.traceback_text = str(traceback_text or "")
+        self._write()
+
+    def complete(self, result):
+        self.update(
+            status="COMPLETED",
+            stage="atlas_committed",
+            chart_count=int(result.get("charts", self.chart_count)),
+            charts_completed=int(result.get("charts", self.charts_completed)),
+            captured_samples=int(result.get("captured_luxels", self.captured_samples)),
+            expected_samples=int(result.get("expected_luxels", self.expected_samples)),
+            coverage_corrected_luxels=int(
+                result.get("coverage_corrected_luxels", self.coverage_corrected_luxels)
+            ),
+            stage_timings=result.get("stage_timings", self.stage_timings),
+        )
+
+    def _report_text(self):
+        lines = [
+            "SLOPGATE Eevee Bake Attempt Diagnostics",
+            f"Status: {self.status}",
+            f"Started: {self.started_at}",
+            f"Blender: {bpy.app.version_string}",
+            f"Current stage: {self.stage}",
+            f"Chart progress: {self.charts_completed}/{self.chart_count} completed; current={self.chart_index}",
+            f"Receiver luxels: captured={self.captured_samples}; expected_so_far={self.expected_samples}",
+            f"Coverage-corrected luxels: {self.coverage_corrected_luxels}",
+            f"Elapsed: {self.elapsed_seconds:.3f} seconds",
+            f"Capture directory: {self.output_dir or '<not created>'}",
+            f"Progress file: {self.progress_path or '<not created>'}",
+            "",
+            "Accumulated stage timings (seconds):",
+        ]
+        if self.stage_timings:
+            lines.extend(
+                f"  {name}: {seconds:.6f}"
+                for name, seconds in sorted(self.stage_timings.items())
+            )
+        else:
+            lines.append("  <no completed stages>")
+        if self.error:
+            lines.extend(("", f"Exception: {self.error}"))
+        if self.traceback_text:
+            lines.extend(("", "Python traceback:", self.traceback_text.rstrip()))
+        return "\n".join(lines) + "\n"
+
+    def _write(self):
+        report = self._report_text()
+        properties = {
+            "qss_last_bake_attempt_eevee_status": str(self.status),
+            "qss_last_bake_attempt_eevee_stage": str(self.stage),
+            "qss_last_bake_attempt_eevee_chart_index": int(self.chart_index),
+            "qss_last_bake_attempt_eevee_chart_count": int(self.chart_count),
+            "qss_last_bake_attempt_eevee_charts_completed": int(self.charts_completed),
+            "qss_last_bake_attempt_eevee_captured_samples": int(self.captured_samples),
+            "qss_last_bake_attempt_eevee_expected_samples": int(self.expected_samples),
+            "qss_last_bake_attempt_eevee_elapsed_seconds": float(self.elapsed_seconds),
+            "qss_last_bake_attempt_eevee_diagnostics_path": str(self.progress_path),
+            "qss_last_bake_attempt_eevee_error": str(self.error)[:1000],
+            "qss_last_bake_attempt_eevee_stage_timings": json.dumps(
+                self.stage_timings, sort_keys=True
+            ),
+        }
+        try:
+            for name, value in properties.items():
+                self.obj[name] = value
+        except Exception:
+            pass
+        try:
+            text = bpy.data.texts.get(self.TEXT_NAME)
+            if text is None:
+                text = bpy.data.texts.new(self.TEXT_NAME)
+            else:
+                text.clear()
+            text.write(report)
+        except Exception:
+            pass
+        if self.progress_path:
+            try:
+                with open(self.progress_path, "w", encoding="utf-8") as stream:
+                    stream.write(report)
+                    stream.flush()
+            except Exception:
+                pass
 
 
 def _collection_objects(collection):
@@ -1131,6 +1262,57 @@ def _make_known_diffuse_aov_material(created_materials):
     return material
 
 
+def _make_neutral_illumination_aov_material(source_material, created_materials):
+    """Copy a Quake material while removing albedo from its light response.
+
+    The copied material keeps its original render method, alpha inputs and
+    transparency network. Only the diffuse Base Color is replaced with white,
+    so the Eevee atlas stores illumination without destroying masked/transparent
+    surface behaviour. The shared Baked preview applies Quake albedo later.
+    """
+    if source_material is None:
+        raise RuntimeError("source material slot is empty")
+    material = source_material.copy()
+    material.name = f"{source_material.name}_QSS_NEUTRAL_ILLUMINATION"
+    material.use_nodes = True
+    tree = material.node_tree
+    if tree is None:
+        raise RuntimeError("source material has no node tree")
+    principled = _find_surface_principled(material)
+    if principled is None:
+        raise RuntimeError("could not identify the active Principled BSDF")
+    base_socket = principled.inputs.get("Base Color")
+    if base_socket is None:
+        raise RuntimeError("Principled BSDF has no Base Color socket")
+    for link in list(base_socket.links):
+        tree.links.remove(link)
+    base_socket.default_value = (1.0, 1.0, 1.0, 1.0)
+    principled.inputs["Roughness"].default_value = 1.0
+    principled.inputs["Metallic"].default_value = 0.0
+    for socket_name in ("Specular IOR Level", "Specular"):
+        socket = principled.inputs.get(socket_name)
+        if socket is not None:
+            socket.default_value = 0.0
+    emission = principled.inputs.get("Emission Color") or principled.inputs.get("Emission")
+    if emission is not None:
+        for link in list(emission.links):
+            tree.links.remove(link)
+        emission.default_value = (0.0, 0.0, 0.0, 1.0)
+    emission_strength = principled.inputs.get("Emission Strength")
+    if emission_strength is not None:
+        emission_strength.default_value = 0.0
+
+    aov = tree.nodes.new("ShaderNodeOutputAOV")
+    aov.name = "QSS Neutral Receiver Target AOV"
+    aov.aov_name = AOV_NAME
+    aov.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    # Do not change material.surface_render_method, blend_method, Principled
+    # Alpha, or links into Alpha: retain the original Quake transparency.
+    tree.update_tag()
+    created_materials.append(material)
+    return material
+
+
 def _render_known_diffuse_diagnostic(
     scene, capture_obj, chart, frame, compositor, render_layers, output,
     output_dir, chart_index, state
@@ -1496,17 +1678,67 @@ def _instrument_mesh_object(source_obj, duplicate_obj, target_polygon_indices, c
     }, sort_keys=True)
 
 
+
+SHADOW_EXCLUSION_ATTRIBUTE = "qss_eevee_shadow_exclude"
+
+
+def _make_eevee_shadow_exclusion_node_group(created_node_groups):
+    """Create a Geometry Nodes modifier that removes excluded shadow faces."""
+    tree = bpy.data.node_groups.new(
+        "QSS Eevee Persistent Shadow Exclusion [Temporary]",
+        "GeometryNodeTree",
+    )
+    try:
+        # Blender 4.0+ exposes node-group sockets through the interface;
+        # retain compatibility with the legacy socket collections as well.
+        if hasattr(tree, "interface"):
+            tree.interface.new_socket(
+                name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+            )
+            tree.interface.new_socket(
+                name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+            )
+        else:
+            tree.inputs.new("NodeSocketGeometry", "Geometry")
+            tree.outputs.new("NodeSocketGeometry", "Geometry")
+
+        group_input = tree.nodes.new("NodeGroupInput")
+        group_output = tree.nodes.new("NodeGroupOutput")
+        named_attribute = tree.nodes.new("GeometryNodeInputNamedAttribute")
+        named_attribute.data_type = "BOOLEAN"
+        named_attribute.inputs["Name"].default_value = SHADOW_EXCLUSION_ATTRIBUTE
+
+        delete_geometry = tree.nodes.new("GeometryNodeDeleteGeometry")
+        delete_geometry.domain = "FACE"
+
+        tree.links.new(group_input.outputs["Geometry"], delete_geometry.inputs["Geometry"])
+        tree.links.new(named_attribute.outputs["Attribute"], delete_geometry.inputs["Selection"])
+        tree.links.new(delete_geometry.outputs["Geometry"], group_output.inputs["Geometry"])
+    except Exception:
+        if tree.users == 0:
+            bpy.data.node_groups.remove(tree)
+        raise
+
+    created_node_groups.append(tree)
+    return tree
+
+
 def _build_eevee_shadow_proxy(
-    bsp_obj, capture_obj, capture_scene, created_meshes,
+    bsp_obj, capture_obj, capture_scene, created_meshes, created_node_groups,
     excluded_receiver_face_indices=(),
 ):
-    """Create camera-invisible, policy-filtered Eevee shadow geometry.
+    """Build one persistent policy-filtered Eevee shadow proxy for the bake.
 
-    The visible BSP copy is removed from shadow casting. This proxy retains
-    world-model faces and explicitly opted-in inline bmodels, while filtering
-    the current chart's receiver faces and non-blocking Quake surfaces.
+    Static Quake surface/model policy is evaluated once. A Geometry Nodes
+    modifier deletes faces marked by a face-domain Boolean attribute, allowing
+    each chart's receiver faces to be excluded without rebuilding the mesh.
     """
     source_mesh = capture_obj.data
+    policy_mesh = bsp_obj.data
+    if len(policy_mesh.polygons) != len(source_mesh.polygons):
+        raise RuntimeError(
+            "Eevee shadow proxy source and capture meshes have different face counts."
+        )
     model_attribute = source_mesh.attributes.get("qss_bsp_model_id")
     if model_attribute is None or len(model_attribute.data) != len(source_mesh.polygons):
         raise RuntimeError(
@@ -1521,9 +1753,9 @@ def _build_eevee_shadow_proxy(
 
     model_ids = [int(item.value) for item in model_attribute.data]
     surface_shadow_flags = []
-    for polygon in source_mesh.polygons:
+    for polygon in policy_mesh.polygons:
         slot = int(polygon.material_index)
-        material = source_mesh.materials[slot] if 0 <= slot < len(source_mesh.materials) else None
+        material = policy_mesh.materials[slot] if 0 <= slot < len(policy_mesh.materials) else None
         policy = str(
             material.get("qss_surface_policy", surface_policy.POLICY_RENDER)
         ) if material else surface_policy.POLICY_RENDER
@@ -1531,40 +1763,42 @@ def _build_eevee_shadow_proxy(
 
     keep_mask, face_counts, policy_by_model, unmapped_ids = (
         bsp.eevee_shadow_proxy_face_mask(
-            model_ids,
-            surface_shadow_flags,
-            model_entities,
-            excluded_receiver_face_indices,
+            model_ids, surface_shadow_flags, model_entities, ()
         )
     )
-
-    bm = bmesh.new()
-    try:
-        bm.from_mesh(source_mesh)
-        bm.faces.ensure_lookup_table()
-        bm.faces.index_update()
-        if len(bm.faces) != len(keep_mask):
-            raise RuntimeError(
-                "Eevee shadow proxy face count does not match the capture mesh."
-            )
-
-        for face in list(bm.faces):
-            if not keep_mask[face.index]:
-                bmesh.ops.delete(bm, geom=[face], context="FACES_ONLY")
-
-        proxy_mesh = bpy.data.meshes.new(source_mesh.name + "_QSS_EEVEE_SHADOWS")
-        bm.to_mesh(proxy_mesh)
-        proxy_mesh.update()
-    finally:
-        bm.free()
-
-    proxy = bpy.data.objects.new(
-        capture_obj.name + "_QSS_SHADOW_PROXY", proxy_mesh
+    base_keep_mask = tuple(bool(value) for value in keep_mask)
+    exclusion_mask = bake_scope.eevee_shadow_exclusion_mask(
+        base_keep_mask, excluded_receiver_face_indices
     )
+
+    # Keep source topology/attributes but restore original BSP material slots;
+    # the visible capture mesh remains free to use its AOV material variants.
+    proxy_mesh = source_mesh.copy()
+    proxy_mesh.name = source_mesh.name + "_QSS_EEVEE_SHADOWS"
+    created_meshes.append(proxy_mesh)
+    proxy_mesh.materials.clear()
+    for material in policy_mesh.materials:
+        proxy_mesh.materials.append(material)
+    original_material_indices = [int(poly.material_index) for poly in policy_mesh.polygons]
+    proxy_mesh.polygons.foreach_set("material_index", original_material_indices)
+
+    existing_attribute = proxy_mesh.attributes.get(SHADOW_EXCLUSION_ATTRIBUTE)
+    if existing_attribute is not None:
+        proxy_mesh.attributes.remove(existing_attribute)
+    exclusion_attribute = proxy_mesh.attributes.new(
+        name=SHADOW_EXCLUSION_ATTRIBUTE, type="BOOLEAN", domain="FACE"
+    )
+    exclusion_attribute.data.foreach_set("value", exclusion_mask)
+    proxy_mesh.update()
+
+    node_group = _make_eevee_shadow_exclusion_node_group(created_node_groups)
+    proxy = bpy.data.objects.new(capture_obj.name + "_QSS_SHADOW_PROXY", proxy_mesh)
     capture_scene.collection.objects.link(proxy)
     proxy.matrix_world = capture_obj.matrix_world.copy()
-    for material in source_mesh.materials:
-        proxy_mesh.materials.append(material)
+    modifier = proxy.modifiers.new(
+        "QSS Eevee Chart Shadow Exclusion [Temporary]", "NODES"
+    )
+    modifier.node_group = node_group
 
     # The original mesh remains camera-visible but cannot cast any shadows.
     # The proxy is invisible to the camera and contributes only approved shadows.
@@ -1577,14 +1811,17 @@ def _build_eevee_shadow_proxy(
         proxy.visible_glossy = False
     if hasattr(proxy, "visible_transmission"):
         proxy.visible_transmission = False
-    created_meshes.append(proxy_mesh)
 
     return {
         "object": proxy,
+        "mesh": proxy_mesh,
+        "exclusion_attribute": exclusion_attribute,
+        "base_keep_mask": base_keep_mask,
+        "base_shadow_proxy_faces": face_counts["kept"],
         "world_model_faces_source": sum(1 for value in model_ids if value == 0),
         "shadow_proxy_faces": face_counts["kept"],
         "inline_faces_excluded_by_policy": face_counts["inline_model_faces_excluded"],
-        "receiver_faces_excluded": face_counts["receiver_faces_excluded"],
+        "receiver_faces_excluded": 0,
         "surface_policy_faces_excluded": face_counts["surface_policy_faces_excluded"],
         "inline_model_policies": policy_by_model,
         "unmapped_inline_model_ids": sorted(unmapped_ids),
@@ -1592,10 +1829,43 @@ def _build_eevee_shadow_proxy(
             model_id for model_id in set(model_ids)
             if model_id == 0 or policy_by_model.get(model_id) == "all"
         ),
+        "method": "GEOMETRY_NODES_PERSISTENT",
     }
 
 
-def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_polygon_indices):
+def _update_eevee_shadow_proxy(proxy_report, excluded_receiver_face_indices):
+    """Update chart receiver exclusions on the persistent shadow proxy."""
+    if not proxy_report:
+        raise RuntimeError("The persistent Eevee shadow proxy is not initialized.")
+    exclusion_mask = bake_scope.eevee_shadow_exclusion_mask(
+        proxy_report["base_keep_mask"], excluded_receiver_face_indices
+    )
+    attribute = proxy_report["exclusion_attribute"]
+    if len(attribute.data) != len(exclusion_mask):
+        raise RuntimeError("Eevee shadow exclusion attribute has a stale face count.")
+    attribute.data.foreach_set("value", exclusion_mask)
+
+    proxy_mesh = proxy_report["mesh"]
+    proxy_mesh.update()
+    proxy_report["object"].update_tag(refresh={"DATA"})
+
+    excluded_indices = {
+        int(index) for index in excluded_receiver_face_indices
+        if 0 <= int(index) < len(exclusion_mask)
+    }
+    receiver_shadow_faces = sum(
+        1 for index in excluded_indices if proxy_report["base_keep_mask"][index]
+    )
+    proxy_report["receiver_faces_excluded"] = len(excluded_indices)
+    proxy_report["shadow_proxy_faces"] = (
+        int(proxy_report["base_shadow_proxy_faces"]) - receiver_shadow_faces
+    )
+
+
+def _clone_map_to_capture_scene(
+    source_scene, active_objects, bsp_obj, target_polygon_indices, *,
+    build_shadow_proxy=True,
+):
     capture_scene = bpy.data.scenes.new("QSS Eevee Chart Capture [Temporary]")
     cloned_objects = {}
     created_meshes = []
@@ -1604,6 +1874,7 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
     created_cameras = []
     created_curves = []
     created_worlds = []
+    created_node_groups = []
     compositor_tree = None
 
     try:
@@ -1665,13 +1936,16 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             background.inputs["Strength"].default_value = 0.0
         capture_scene.world = world
 
-        shadow_policy_report = _build_eevee_shadow_proxy(
-            bsp_obj,
-            cloned_objects[bsp_obj],
-            capture_scene,
-            created_meshes,
-            excluded_receiver_face_indices=target_polygon_indices,
-        )
+        shadow_policy_report = None
+        if build_shadow_proxy:
+            shadow_policy_report = _build_eevee_shadow_proxy(
+                bsp_obj,
+                cloned_objects[bsp_obj],
+                capture_scene,
+                created_meshes,
+                created_node_groups,
+                excluded_receiver_face_indices=target_polygon_indices,
+            )
 
         return {
             "scene": capture_scene,
@@ -1682,8 +1956,13 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             "cameras": created_cameras,
             "curves": created_curves,
             "worlds": created_worlds,
+            "node_groups": created_node_groups,
             "compositor": compositor_tree,
             "shadow_policy": shadow_policy_report,
+            "shadow_proxy": (
+                shadow_policy_report.get("object")
+                if shadow_policy_report else None
+            ),
         }
     except Exception:
         cleanup_capture_scene({
@@ -1695,6 +1974,7 @@ def _clone_map_to_capture_scene(source_scene, active_objects, bsp_obj, target_po
             "cameras": created_cameras,
             "curves": created_curves,
             "worlds": created_worlds,
+            "node_groups": created_node_groups,
             "compositor": compositor_tree,
         })
         raise
@@ -1760,6 +2040,49 @@ def _make_compositor(scene, view_layer):
     return tree, render_layers, output
 
 
+def _make_receiver_coverage_output(tree, render_layers):
+    """Pack receiver AOV red into the Combined image's straight alpha.
+
+    Separate Color extracts the original Combined RGB and receiver coverage.
+    Combine Color then forwards R, G and B unchanged while using receiver
+    coverage as Alpha. This avoids Blender 5.x's dynamic Set Alpha Type menu
+    socket and does not premultiply HDR Combined RGB before normalization.
+    """
+    coverage_socket = render_layers.outputs.get(AOV_NAME)
+    if coverage_socket is None:
+        raise RuntimeError(f"Eevee did not expose the {AOV_NAME!r} receiver AOV.")
+
+    rgb_separate = tree.nodes.new("CompositorNodeSeparateColor")
+    rgb_separate.mode = "RGB"
+    coverage_separate = tree.nodes.new("CompositorNodeSeparateColor")
+    coverage_separate.mode = "RGB"
+    combine = tree.nodes.new("CompositorNodeCombineColor")
+    combine.mode = "RGB"
+
+    tree.links.new(render_layers.outputs["Image"], rgb_separate.inputs["Image"])
+    tree.links.new(coverage_socket, coverage_separate.inputs["Image"])
+    for channel in ("Red", "Green", "Blue"):
+        tree.links.new(rgb_separate.outputs[channel], combine.inputs[channel])
+    tree.links.new(
+        coverage_separate.outputs["Red"], combine.inputs["Alpha"]
+    )
+    return combine.outputs["Image"]
+
+
+def _read_image_pixel_buffer(image):
+    """Bulk-copy an image's packed pixels once instead of reading RNA per luxel."""
+    width, height = int(image.size[0]), int(image.size[1])
+    channels = int(image.channels)
+    if width <= 0 or height <= 0 or channels < 4:
+        raise RuntimeError(
+            f"Expected an RGBA Eevee capture image, received {width}x{height} "
+            f"with {channels} channels."
+        )
+    pixels = array.array("f", [0.0]) * (width * height * channels)
+    image.pixels.foreach_get(pixels)
+    return pixels, width, height, channels
+
+
 def _route_compositor(tree, output, source_socket):
     destination = output.inputs.get("Image")
     if destination is None:
@@ -1785,7 +2108,11 @@ def _capture_image(path, image_name):
     return image
 
 
-def _render_pass(scene, compositor, output, source_socket, output_path, image_name):
+def _render_pass(
+    scene, compositor, output, source_socket, output_path, image_name, *,
+    stage_timings=None,
+):
+    render_started = time.perf_counter()
     _route_compositor(compositor, output, source_socket)
     scene.render.filepath = output_path
     window = bpy.context.window
@@ -1808,7 +2135,14 @@ def _render_pass(scene, compositor, output, source_socket, output_path, image_na
     finally:
         if window is not None and previous_scene is not None:
             window.scene = previous_scene
-    return _capture_image(output_path, image_name)
+    if stage_timings is not None:
+        stage_timings["render_and_write_seconds"] += time.perf_counter() - render_started
+
+    load_started = time.perf_counter()
+    image = _capture_image(output_path, image_name)
+    if stage_timings is not None:
+        stage_timings["exr_load_seconds"] += time.perf_counter() - load_started
+    return image
 
 
 def _remove_image(image):
@@ -1941,7 +2275,7 @@ def _format_rgb_diagnostic(rgb):
 
 def _write_receiver_capture_failure_report(
     obj, chart, chart_index, frame, missing_details, *,
-    expected_samples, captured_samples, combined, mask, output_dir,
+    expected_samples, captured_samples, combined, mask=None, output_dir,
     visibility_image=None, visibility_aov=None, visibility_error=None,
 ):
     """Persist per-luxel diagnostics for a failed Eevee chart without touching the atlas."""
@@ -1959,8 +2293,7 @@ def _write_receiver_capture_failure_report(
         f"{frame.get('orthographic_height')}",
         f"Receiver samples: captured={captured_samples}; expected={expected_samples}; "
         f"missing={len(missing_details)}",
-        f"Combined EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_bake.exr')}",
-        f"Receiver AOV EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_mask.exr')}",
+        f"Combined + receiver coverage alpha EXR: {os.path.join(output_dir, f'chart_{chart_index:04d}_bake.exr')}",
     ]
     if visibility_image is not None:
         report_lines.append(
@@ -2081,16 +2414,20 @@ def _make_chart_frame(obj, chart, sample_spacing=16.0, guard_pixels=2):
 
 
 def _setup_camera(scene, frame, state):
-    camera_data = bpy.data.cameras.new("QSS Eevee Chart Camera [Temporary]")
-    state.setdefault("cameras", []).append(camera_data)
+    camera_obj = state.get("camera_object")
+    if camera_obj is None or camera_obj.name not in bpy.data.objects:
+        camera_data = bpy.data.cameras.new("QSS Eevee Chart Camera [Temporary]")
+        state.setdefault("cameras", []).append(camera_data)
+        camera_obj = bpy.data.objects.new(
+            "QSS Eevee Chart Camera [Temporary]", camera_data
+        )
+        scene.collection.objects.link(camera_obj)
+        state["camera_object"] = camera_obj
+    camera_data = camera_obj.data
     camera_data.type = "ORTHO"
     camera_data.sensor_fit = "HORIZONTAL"
     camera_data.ortho_scale = frame["orthographic_width"]
     camera_data.clip_end = max(10000.0, float(frame["camera_offset"]) * 4.0)
-    camera_obj = bpy.data.objects.new(
-        "QSS Eevee Chart Camera [Temporary]", camera_data
-    )
-    scene.collection.objects.link(camera_obj)
     camera_obj.matrix_world = frame["camera_matrix"]
     scene.camera = camera_obj
     return camera_obj
@@ -2136,6 +2473,7 @@ def cleanup_capture_scene(state):
         ("cameras", state.get("cameras", ())),
         ("curves", state.get("curves", ())),
         ("worlds", state.get("worlds", ())),
+        ("node_groups", state.get("node_groups", ())),
     ):
         datablocks = getattr(bpy.data, collection_name)
         for datablock in values:
@@ -2166,7 +2504,7 @@ def _make_camera_hidden_material(created_materials):
 
 
 def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=16.0,
-                      guard_pixels=2, render_samples=64):
+                      guard_pixels=2, render_samples=64, progress=None):
     """Capture all supported receiver charts with Eevee and return an uncommitted atlas.
 
     Only the current chart is camera-visible; the policy-filtered shadow proxy
@@ -2253,227 +2591,368 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
     captured = 0
     coverage_corrected_luxels = 0
     expected = 0
+    stage_timings = {
+        "chart_frame_seconds": 0.0,
+        "scene_clone_and_compositor_seconds": 0.0,
+        "shadow_proxy_seconds": 0.0,
+        "shadow_proxy_build_seconds": 0.0,
+        "shadow_proxy_update_seconds": 0.0,
+        "chart_setup_seconds": 0.0,
+        "render_and_write_seconds": 0.0,
+        "exr_load_seconds": 0.0,
+        "pixel_readback_seconds": 0.0,
+        "sample_validation_and_atlas_seconds": 0.0,
+        "cleanup_seconds": 0.0,
+    }
     start = time.perf_counter()
-    for chart_index, chart in enumerate(charts, start=1):
-        frame = _make_chart_frame(
-            obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
+    if progress is not None:
+        progress.update(
+            stage="capture_scene_setup",
+            output_dir=output_dir,
+            chart_count=len(charts),
+            charts_completed=0,
+            chart_index=0,
+            captured_samples=0,
+            expected_samples=0,
+            stage_timings=stage_timings,
         )
-        state = _clone_map_to_capture_scene(
-            context.scene, objects, obj, set(chart["polygon_indices"])
-        )
-        images = []
-        try:
-            scene = state["scene"]
-            capture_obj = state["cloned_objects"][obj]
-            capture_mesh = capture_obj.data
-            proxy = state.get("shadow_policy", {}).get("object")
-            if proxy is None:
-                raise RuntimeError("The Eevee shadow proxy could not be created.")
+    persistent_setup_started = time.perf_counter()
+    state = _clone_map_to_capture_scene(
+        context.scene, objects, obj, set(), build_shadow_proxy=False
+    )
+    scene = state["scene"]
+    capture_obj = state["cloned_objects"][obj]
+    capture_mesh = capture_obj.data
+    capture_obj.visible_shadow = False
+    camera_hidden = _make_camera_hidden_material(state["materials"])
+    source_materials_by_slot = list(capture_mesh.materials)
+    receiver_materials_by_slot = {}
+    view_layer = scene.view_layers[0]
+    aov = view_layer.aovs.add()
+    aov.name = AOV_NAME
+    aov.type = "COLOR"
+    compositor, render_layers, output = _make_compositor(scene, view_layer)
+    state["compositor"] = compositor
+    coverage_socket = _make_receiver_coverage_output(compositor, render_layers)
+    stage_timings["scene_clone_and_compositor_seconds"] += (
+        time.perf_counter() - persistent_setup_started
+    )
+    if progress is not None:
+        progress.update(stage="chart_frame", stage_timings=stage_timings)
 
-            # The proxy retains the original opaque source materials for shadows.
-            proxy_mesh = proxy.data
-            # Snapshot before clearing: Blender may clamp polygon material
-            # indices as IDMaterials are removed (the same slot-remap trap
-            # guarded in _instrument_mesh_object).
-            proxy_source_slots = [
-                int(polygon.material_index) // 2
-                for polygon in proxy_mesh.polygons
-            ]
-            proxy_mesh.materials.clear()
-            for material in mesh.materials:
-                proxy_mesh.materials.append(material)
-            for polygon, source_slot in zip(proxy_mesh.polygons, proxy_source_slots):
-                polygon.material_index = min(
-                    source_slot, max(0, len(mesh.materials) - 1)
+    try:
+        if progress is not None:
+            progress.update(stage="shadow_proxy_build", stage_timings=stage_timings)
+        proxy_build_started = time.perf_counter()
+        proxy_report = _build_eevee_shadow_proxy(
+            obj, capture_obj, scene, state["meshes"], state["node_groups"],
+            excluded_receiver_face_indices=(),
+        )
+        state["shadow_policy"] = proxy_report
+        state["shadow_proxy"] = proxy_report["object"]
+        proxy_build_elapsed = time.perf_counter() - proxy_build_started
+        stage_timings["shadow_proxy_build_seconds"] += proxy_build_elapsed
+        stage_timings["shadow_proxy_seconds"] += proxy_build_elapsed
+        for chart_index, chart in enumerate(charts, start=1):
+            if progress is not None:
+                progress.update(
+                    stage="chart_frame",
+                    chart_index=chart_index,
+                    charts_completed=chart_index - 1,
+                    captured_samples=captured,
+                    expected_samples=expected,
+                    stage_timings=stage_timings,
                 )
+            frame_started = time.perf_counter()
+            frame = _make_chart_frame(
+                obj, chart, sample_spacing=sample_spacing, guard_pixels=guard_pixels
+            )
+            stage_timings["chart_frame_seconds"] += time.perf_counter() - frame_started
+            if progress is not None:
+                progress.update(stage="shadow_proxy_update", stage_timings=stage_timings)
 
-            # In the camera pass, hide every non-receiver BSP face. The proxy
-            # continues to provide real Quake-policy shadows without camera occlusion.
-            camera_hidden = _make_camera_hidden_material(state["materials"])
-            capture_mesh.materials.clear()
-            capture_mesh.materials.append(camera_hidden)
-            target_materials = {}
-            for polygon_index in chart["polygon_indices"]:
-                source_slot = int(mesh.polygons[polygon_index].material_index)
-                if source_slot not in target_materials:
-                    source_material = (
-                        mesh.materials[source_slot]
-                        if 0 <= source_slot < len(mesh.materials) else None
-                    )
-                    if source_material is None:
-                        raise RuntimeError(
-                            f"Receiver face {polygon_index} has no source material."
-                        )
-                    realtime, _info = _make_realtime_material_aov_copy(
-                        source_material, state["materials"]
-                    )
-                    target_materials[source_slot] = len(capture_mesh.materials)
-                    capture_mesh.materials.append(realtime)
-                capture_mesh.polygons[polygon_index].material_index = target_materials[source_slot]
-
-            for light_obj in scene.objects:
-                if light_obj.type == "LIGHT":
-                    light_obj.hide_render = False
-
-            _configure_capture_scene(scene, frame, output_dir, chart_index)
+            images = []
             try:
-                scene.render.engine = "BLENDER_EEVEE_NEXT"
-            except (TypeError, ValueError):
-                scene.render.engine = "BLENDER_EEVEE"
-            eevee_settings = getattr(scene, "eevee", None)
-            if eevee_settings is not None and hasattr(eevee_settings, "taa_render_samples"):
-                eevee_settings.taa_render_samples = max(16, int(render_samples))
-            camera = _setup_camera(scene, frame, state)
-            view_layer = scene.view_layers[0]
-            aov = view_layer.aovs.add()
-            aov.name = AOV_NAME
-            aov.type = "COLOR"
-            compositor, render_layers, output = _make_compositor(scene, view_layer)
-            state["compositor"] = compositor
+                chart_setup_started = time.perf_counter()
+                proxy_update_started = time.perf_counter()
+                _update_eevee_shadow_proxy(
+                    state["shadow_policy"], chart["polygon_indices"]
+                )
+                proxy_update_elapsed = time.perf_counter() - proxy_update_started
+                stage_timings["shadow_proxy_update_seconds"] += proxy_update_elapsed
+                stage_timings["shadow_proxy_seconds"] += proxy_update_elapsed
+                if progress is not None:
+                    progress.update(stage="chart_material_setup", stage_timings=stage_timings)
 
-            combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
-            mask_path = os.path.join(output_dir, f"chart_{chart_index:04d}_mask.exr")
-            combined = _render_pass(
-                scene, compositor, output, render_layers.outputs["Image"],
-                combined_path, f"QSS Eevee Bake Chart {chart_index:04d}",
-            )
-            mask_socket = render_layers.outputs.get(AOV_NAME)
-            if mask_socket is None:
-                raise RuntimeError(f"Eevee did not expose the {AOV_NAME!r} receiver AOV.")
-            mask = _render_pass(
-                scene, compositor, output, mask_socket, mask_path,
-                f"QSS Eevee Bake Mask {chart_index:04d}",
-            )
-            images.extend((combined, mask))
-
-            projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
-            valid_samples = _chart_geometry_valid_sample_mask(
-                capture_obj, chart, frame, projected_polygons=projected_polygons
-            )
-            expected += len(valid_samples)
-            missing_samples = []
-            missing_details = []
-            for sy in range(int(chart["height"])):
-                for sx in range(int(chart["width"])):
-                    if (sx, sy) not in valid_samples:
-                        continue
-                    pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
-                    pixel_index = (int(round(pixel_x)), int(round(pixel_y)))
-                    mask_rgb = _sample_image_rgb(mask, pixel_x, pixel_y)
-                    rgb = _sample_image_rgb(combined, pixel_x, pixel_y)
-                    reasons = []
-                    if mask_rgb is None:
-                        reasons.append("receiver_AOV_out_of_bounds")
-                    elif not all(math.isfinite(value) for value in mask_rgb):
-                        reasons.append("receiver_AOV_non_finite")
-                    elif mask_rgb[0] < bake_scope.MIN_RGB_COVERAGE:
-                        reasons.append("receiver_AOV_below_min_coverage")
-                    elif mask_rgb[0] > 1.001:
-                        reasons.append("receiver_AOV_above_unit_coverage")
-                    elif max(mask_rgb) - min(mask_rgb) > 1e-3:
-                        reasons.append("receiver_AOV_channels_disagree")
-                    if rgb is None:
-                        reasons.append("Combined_out_of_bounds")
-                    elif not all(math.isfinite(value) for value in rgb):
-                        reasons.append("Combined_non_finite")
-                    if not reasons:
-                        try:
-                            # Both Combined RGB and the constant-white receiver
-                            # AOV carry Eevee's raster edge coverage. Remove that
-                            # shared factor before writing the exact Quake luxel.
-                            rgb = bake_scope.normalize_coverage_rgb(rgb, mask_rgb[0])
-                        except ValueError:
-                            reasons.append("receiver_coverage_invalid")
-                    if reasons:
-                        missing_samples.append((sx, sy))
-                        edge_distance = min(
-                            (
-                                lightmap_export.point_to_polygon_edge_distance_2d(
-                                    (pixel_x, pixel_y), polygon
-                                )
-                                for polygon in projected_polygons
-                            ),
-                            default=float("inf"),
-                        )
-                        missing_details.append({
-                            "sx": sx,
-                            "sy": sy,
-                            "pixel": (pixel_x, pixel_y),
-                            "pixel_index": pixel_index,
-                            "mask_rgb": mask_rgb,
-                            "combined_rgb": rgb,
-                            "edge_distance_px": edge_distance,
-                            "reasons": reasons,
-                        })
-                        continue
-                    # atlas_x/y and gutter are base-atlas pixels; the
-                    # per-luxel block is independently scaled by the working
-                    # resolution and imported lightmap pixel density.
-                    atlas_x = (int(chart["atlas_x"]) + gutter) * resolution + sx * block
-                    atlas_top = (int(chart["atlas_y"]) + gutter) * resolution + sy * block
-                    if (atlas_x < 0 or atlas_x + block > width
-                            or atlas_top < 0 or atlas_top + block > height):
-                        raise RuntimeError(
-                            f"Chart {chart_index} sample ({sx}, {sy}) lies outside the working atlas."
-                        )
-                    bottom = height - atlas_top - block
-                    for py in range(bottom, bottom + block):
-                        for px in range(atlas_x, atlas_x + block):
-                            offset = (py * width + px) * 4
-                            atlas[offset] = rgb[0]
-                            atlas[offset + 1] = rgb[1]
-                            atlas[offset + 2] = rgb[2]
-                            atlas[offset + 3] = 1.0
-                    captured += 1
-                    if mask_rgb[0] < 1.0 - 1e-6:
-                        coverage_corrected_luxels += 1
-            if missing_samples:
-                visibility_image = None
-                visibility_aov = None
-                visibility_error = None
+                # Preserve the same face-specific shadow policy, but reuse the
+                # copied map scene, lamps, AOV materials, camera and compositor.
+                for light_obj in scene.objects:
+                    if light_obj.type == "LIGHT":
+                        light_obj.hide_render = False
+                _configure_capture_scene(scene, frame, output_dir, chart_index)
                 try:
-                    (
-                        visibility_image, _visibility_path,
-                        visibility_aov, _visibility_aov_path,
-                    ) = _render_target_emission_diagnostic(
-                        scene, capture_obj, chart, frame, compositor, render_layers,
-                        output, output_dir, chart_index, state["materials"],
-                    )
-                    images.extend((visibility_image, visibility_aov))
-                    for item in missing_details:
-                        pixel_x, pixel_y = item["pixel"]
-                        item["visibility_rgb"] = _sample_image_rgb(
-                            visibility_image, pixel_x, pixel_y
-                        )
-                        item["visibility_aov_rgb"] = _sample_image_rgb(
-                            visibility_aov, pixel_x, pixel_y
-                        )
-                except Exception as diagnostic_exc:
-                    visibility_error = f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
+                    scene.render.engine = "BLENDER_EEVEE_NEXT"
+                except (TypeError, ValueError):
+                    scene.render.engine = "BLENDER_EEVEE"
+                eevee_settings = getattr(scene, "eevee", None)
+                if eevee_settings is not None and hasattr(eevee_settings, "taa_render_samples"):
+                    eevee_settings.taa_render_samples = max(16, int(render_samples))
+                _setup_camera(scene, frame, state)
 
-                report_name = _write_receiver_capture_failure_report(
-                    obj, chart, chart_index, frame, missing_details,
-                    expected_samples=len(valid_samples),
-                    captured_samples=len(valid_samples) - len(missing_samples),
-                    combined=combined, mask=mask, output_dir=output_dir,
-                    visibility_image=visibility_image,
-                    visibility_aov=visibility_aov,
-                    visibility_error=visibility_error,
+                # Capture illumination independently of the Quake base texture.
+                # The shared Baked preview multiplies albedo by the resulting
+                # lightmap exactly once. Non-target faces stay camera-transparent;
+                # the separate proxy remains the sole source of Quake-policy shadows.
+                target_indices = set(chart["polygon_indices"])
+                capture_mesh.materials.clear()
+                capture_mesh.materials.append(camera_hidden)
+                slot_to_material_index = {}
+                for polygon_index, source_polygon in enumerate(mesh.polygons):
+                    if polygon_index in target_indices:
+                        source_slot = int(source_polygon.material_index)
+                        source_material = (
+                            source_materials_by_slot[source_slot]
+                            if 0 <= source_slot < len(source_materials_by_slot)
+                            else None
+                        )
+                        if source_material is None:
+                            raise RuntimeError(
+                                f"Receiver face {polygon_index} has no source material."
+                            )
+                        if source_slot not in receiver_materials_by_slot:
+                            receiver_materials_by_slot[source_slot] = (
+                                _make_neutral_illumination_aov_material(
+                                    source_material, state["materials"]
+                                )
+                            )
+                        if source_slot not in slot_to_material_index:
+                            capture_mesh.materials.append(
+                                receiver_materials_by_slot[source_slot]
+                            )
+                            slot_to_material_index[source_slot] = (
+                                len(capture_mesh.materials) - 1
+                            )
+                        capture_mesh.polygons[polygon_index].material_index = (
+                            slot_to_material_index[source_slot]
+                        )
+                    else:
+                        capture_mesh.polygons[polygon_index].material_index = 0
+
+                stage_timings["chart_setup_seconds"] += (
+                    time.perf_counter() - chart_setup_started
                 )
-                preview = ", ".join(str(item) for item in missing_samples[:8])
-                raise RuntimeError(
-                    f"Eevee could not capture {len(missing_samples)} receiver luxels in chart "
-                    f"{chart_index} (first: {preview}). The production atlas was not modified. "
-                    f"Details: Blender Text '{report_name}'."
+                if progress is not None:
+                    progress.update(stage="render_and_write", stage_timings=stage_timings)
+
+                combined_path = os.path.join(output_dir, f"chart_{chart_index:04d}_bake.exr")
+                combined = _render_pass(
+                    scene, compositor, output, coverage_socket,
+                    combined_path, f"QSS Eevee Bake Chart {chart_index:04d}",
+                    stage_timings=stage_timings,
                 )
-        finally:
-            for image_data in images:
-                _remove_image(image_data)
-            cleanup_capture_scene(state)
+                images.append(combined)
+                if progress is not None:
+                    progress.update(stage="pixel_readback", stage_timings=stage_timings)
+    
+                readback_started = time.perf_counter()
+                capture_pixels, capture_width, capture_height, capture_channels = (
+                    _read_image_pixel_buffer(combined)
+                )
+                stage_timings["pixel_readback_seconds"] += (
+                    time.perf_counter() - readback_started
+                )
+                if progress is not None:
+                    progress.update(stage="sample_validation_and_atlas", stage_timings=stage_timings)
+    
+                projected_polygons = _project_chart_receiver_polygons(capture_obj, chart, frame)
+                valid_samples = _chart_geometry_valid_sample_mask(
+                    capture_obj, chart, frame, projected_polygons=projected_polygons
+                )
+                expected += len(valid_samples)
+                sample_started = time.perf_counter()
+                missing_samples = []
+                missing_details = []
+                for sy in range(int(chart["height"])):
+                    for sx in range(int(chart["width"])):
+                        if (sx, sy) not in valid_samples:
+                            continue
+                        pixel_x, pixel_y = _chart_sample_pixel(frame, sx, sy)
+                        pixel_index = (int(round(pixel_x)), int(round(pixel_y)))
+                        sample = bake_scope.sample_rgb_alpha_from_buffer(
+                            capture_pixels, capture_width, capture_height,
+                            capture_channels, pixel_x, pixel_y,
+                        )
+                        rgb, coverage = sample if sample is not None else (None, None)
+                        # The receiver AOV is authored as a constant grayscale
+                        # value. Its red channel is packed into straight EXR alpha;
+                        # Replace Alpha preserves the original, unpremultiplied RGB.
+                        mask_rgb = (
+                            (coverage, coverage, coverage)
+                            if coverage is not None else None
+                        )
+                        reasons = []
+                        if mask_rgb is None:
+                            reasons.append("receiver_coverage_missing_or_out_of_bounds")
+                        elif not math.isfinite(coverage):
+                            reasons.append("receiver_AOV_non_finite")
+                        elif coverage < bake_scope.MIN_RGB_COVERAGE:
+                            reasons.append("receiver_AOV_below_min_coverage")
+                        elif coverage > 1.001:
+                            reasons.append("receiver_AOV_above_unit_coverage")
+                        if rgb is None:
+                            reasons.append("Combined_out_of_bounds")
+                        elif not all(math.isfinite(value) for value in rgb):
+                            reasons.append("Combined_non_finite")
+                        if not reasons:
+                            try:
+                                # Combined RGB is unchanged by REPLACE_ALPHA. Remove
+                                # the measured raster coverage before inserting the
+                                # exact geometry-valid Quake luxel.
+                                rgb = bake_scope.normalize_coverage_rgb(rgb, coverage)
+                            except ValueError:
+                                reasons.append("receiver_coverage_invalid")
+                        if reasons:
+                            missing_samples.append((sx, sy))
+                            edge_distance = min(
+                                (
+                                    lightmap_export.point_to_polygon_edge_distance_2d(
+                                        (pixel_x, pixel_y), polygon
+                                    )
+                                    for polygon in projected_polygons
+                                ),
+                                default=float("inf"),
+                            )
+                            missing_details.append({
+                                "sx": sx,
+                                "sy": sy,
+                                "pixel": (pixel_x, pixel_y),
+                                "pixel_index": pixel_index,
+                                "mask_rgb": mask_rgb,
+                                "combined_rgb": rgb,
+                                "edge_distance_px": edge_distance,
+                                "reasons": reasons,
+                            })
+                            continue
+                        # atlas_x/y and gutter are base-atlas pixels; the
+                        # per-luxel block is independently scaled by the working
+                        # resolution and imported lightmap pixel density.
+                        atlas_x = (int(chart["atlas_x"]) + gutter) * resolution + sx * block
+                        atlas_top = (int(chart["atlas_y"]) + gutter) * resolution + sy * block
+                        if (atlas_x < 0 or atlas_x + block > width
+                                or atlas_top < 0 or atlas_top + block > height):
+                            raise RuntimeError(
+                                f"Chart {chart_index} sample ({sx}, {sy}) lies outside the working atlas."
+                            )
+                        bottom = height - atlas_top - block
+                        for py in range(bottom, bottom + block):
+                            for px in range(atlas_x, atlas_x + block):
+                                offset = (py * width + px) * 4
+                                atlas[offset] = rgb[0]
+                                atlas[offset + 1] = rgb[1]
+                                atlas[offset + 2] = rgb[2]
+                                atlas[offset + 3] = 1.0
+                        captured += 1
+                        if mask_rgb[0] < 1.0 - 1e-6:
+                            coverage_corrected_luxels += 1
+                stage_timings["sample_validation_and_atlas_seconds"] += (
+                    time.perf_counter() - sample_started
+                )
+                if progress is not None:
+                    progress.update(
+                        stage="failure_visibility_diagnostics" if missing_samples else "chart_cleanup",
+                        captured_samples=captured,
+                        expected_samples=expected,
+                        coverage_corrected_luxels=coverage_corrected_luxels,
+                        stage_timings=stage_timings,
+                    )
+                if missing_samples:
+                    visibility_image = None
+                    visibility_aov = None
+                    visibility_error = None
+                    if progress is not None:
+                        progress.update(stage="failure_visibility_diagnostics", stage_timings=stage_timings)
+                    try:
+                        (
+                            visibility_image, _visibility_path,
+                            visibility_aov, _visibility_aov_path,
+                        ) = _render_target_emission_diagnostic(
+                            scene, capture_obj, chart, frame, compositor, render_layers,
+                            output, output_dir, chart_index, state["materials"],
+                        )
+                        images.extend((visibility_image, visibility_aov))
+                        for item in missing_details:
+                            pixel_x, pixel_y = item["pixel"]
+                            item["visibility_rgb"] = _sample_image_rgb(
+                                visibility_image, pixel_x, pixel_y
+                            )
+                            item["visibility_aov_rgb"] = _sample_image_rgb(
+                                visibility_aov, pixel_x, pixel_y
+                            )
+                    except Exception as diagnostic_exc:
+                        visibility_error = f"{type(diagnostic_exc).__name__}: {diagnostic_exc}"
+    
+                    report_name = _write_receiver_capture_failure_report(
+                        obj, chart, chart_index, frame, missing_details,
+                        expected_samples=len(valid_samples),
+                        captured_samples=len(valid_samples) - len(missing_samples),
+                        combined=combined, output_dir=output_dir,
+                        visibility_image=visibility_image,
+                        visibility_aov=visibility_aov,
+                        visibility_error=visibility_error,
+                    )
+                    preview = ", ".join(str(item) for item in missing_samples[:8])
+                    raise RuntimeError(
+                        f"Eevee could not capture {len(missing_samples)} receiver luxels in chart "
+                        f"{chart_index} (first: {preview}). The production atlas was not modified. "
+                        f"Details: Blender Text '{report_name}'."
+                    )
+            finally:
+                if progress is not None:
+                    progress.update(stage="chart_cleanup", stage_timings=stage_timings)
+                cleanup_started = time.perf_counter()
+                for image_data in images:
+                    _remove_image(image_data)
+                stage_timings["cleanup_seconds"] += (
+                    time.perf_counter() - cleanup_started
+                )
+            if progress is not None:
+                progress.update(
+                    stage="chart_completed",
+                    charts_completed=chart_index,
+                    chart_index=chart_index,
+                    captured_samples=captured,
+                    expected_samples=expected,
+                    coverage_corrected_luxels=coverage_corrected_luxels,
+                    stage_timings=stage_timings,
+                )
+    finally:
+        cleanup_started = time.perf_counter()
+        if progress is not None:
+            progress.update(stage="capture_scene_cleanup", stage_timings=stage_timings)
+        cleanup_capture_scene(state)
+        stage_timings["cleanup_seconds"] += time.perf_counter() - cleanup_started
+        if progress is not None:
+            progress.update(
+                stage="final_coverage_validation",
+                captured_samples=captured,
+                expected_samples=expected,
+                stage_timings=stage_timings,
+            )
 
     if captured != expected or expected <= 0:
         raise RuntimeError(
             f"Eevee bake coverage validation failed ({captured}/{expected} receiver luxels)."
+        )
+    if progress is not None:
+        progress.update(
+            status="CAPTURE_COMPLETE",
+            stage="backend_capture_complete",
+            charts_completed=len(charts),
+            chart_index=len(charts),
+            captured_samples=captured,
+            expected_samples=expected,
+            coverage_corrected_luxels=coverage_corrected_luxels,
+            stage_timings=stage_timings,
         )
     return {
         "pixels": atlas,
@@ -2485,6 +2964,10 @@ def bake_world_charts(context, obj, *, target_face_indices=None, sample_spacing=
         "coverage_corrected_luxels": coverage_corrected_luxels,
         "charts": len(charts),
         "duration": max(0.0, time.perf_counter() - start),
+        "stage_timings": {
+            name: round(seconds, 6)
+            for name, seconds in stage_timings.items()
+        },
         "output_dir": output_dir,
     }
 

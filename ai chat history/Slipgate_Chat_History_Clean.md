@@ -16737,3 +16737,19 @@ The complete failure report showed only chart coordinates (0,35) and (56,35) mis
 The 0.21.36 change lowers the minimum accepted coverage to 0.0625 (1/16), limiting correction to 16x while keeping geometry-valid checks, AOV consistency, finite/range validation, and fail-closed atlas transaction behavior. Coverage below 1/16 is still rejected. No luxel positions, chart dimensions, Cycles behavior or Quake Direct behavior are changed. Two tests cover the exact reported coverage values, the 1/16 boundary, and rejection just below it.
 
 Build: source commit 3df9bac63a398d115ac4b31d557e4f17787dcb0b; CI run 46804475426 succeeded with 355 tests; installer artifact 15567819364 (376,425 bytes); SHA-256 cc8ea20f726f938478e712c5f1451509f71ad83c6091a9b4506e195e819b1e7e. The verified ZIP contains 59 entries and the installable package root. Blender runtime retest of 0.21.36 remains outstanding.
+
+## 2026-12-02 — SLOPGATE 0.21.42 Eevee diagnostic-build preparation
+
+### User
+The user reports that the full E1M1 Eevee bake took an extremely long time, but the Baked Lighting control remained disabled and the viewport stayed in Eevee preview. The user can run the bake once more and offered to test a new build that collects more information. They supplied the historical 0.21.35 chart-4 report (333/335 geometry-valid luxels captured; two exact edge samples had receiver/visibility AOV values 0.08215332 and 0.07073975).
+
+### Assistant — repository audit
+The live repository shows:
+- \`feature/eevee-chart-lightmap-bake\` remains the active feature baseline at 0.21.36.
+- The isolated \`perf/eevee-chart-capture\` branch is at 0.21.41, with draft PR #8 targeting the feature branch.
+- The 0.21.41 code/version commit passed push and PR CI (363 standalone tests, Python compilation and package assembly). The branch head's later handoff-only commit also passed PR CI.
+- Source review found that backend stage timings are only returned after successful capture. The general Eevee operator exception handler reports the message but does not preserve the full traceback or current chart/stage. A failed/incomplete attempt can therefore leave the ordinary diagnostics without useful Eevee progress.
+
+### Assistant — next implementation
+Prepare 0.21.42 on the isolated performance branch. Add a Blender Text report plus a temporary-directory sidecar with current stage, chart progress, receiver sample counts, elapsed time, accumulated stage timings and the complete exception traceback. Preserve the existing receiver-coverage failure report, 1/32 coverage floor, shadow policy, Cycles/Quake Direct paths and transactional production-atlas behavior. Request one more full-map Blender 5.3 E1M1 run with that build only after CI and installer verification. This source instrumentation does not itself establish a renderer fix, runtime success or speedup.
+
