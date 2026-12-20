@@ -1682,3 +1682,15 @@ The user ran a selective Eevee bake on Blender 5.3.0 with only_selected_faces=Tr
 - First runtime check should repeat the same four-chart selection used for the 0.21.42 profile. Compare shadow_proxy_build_seconds, shadow_proxy_update_seconds, render_and_write_seconds, and total time. Inspect the baked result for shadow parity before attempting the full E1M1 bake.
 - Do not claim a measured speedup or full-map completion until the user reports those results.
 
+
+### 0.21.43 build verification and installer
+
+- Candidate add-on version: **0.21.43**; package manifest and sidebar `ADDON_VERSION` both match.
+- Code/version source commit: `e857bf53ae6d9e35aca318405d6f00d094c6e1b8`.
+- Branch head after the code/test change: `e857bf53ae6d9e35aca318405d6f00d094c6e1b8` (subsequent documentation-only commits, if any, do not change the installer source).
+- Push workflow [50586120082](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50586120082): success. Python compilation passed; **367 standalone tests passed**; package version read, package assembly and installer upload passed.
+- Draft PR workflow [50586124257](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50586124257): success on the same source commit; compilation, 367 standalone tests, package assembly and installer upload passed.
+- Push installer artifact [17349089984](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50586120082/artifacts/17349089984), name `Quake-Surface-Studio-v0.21.43-Blender-Install`, **385,595 bytes**, expires 2027-03-20.
+- SHA-256: `26bdd99fc97d9dad25a2e2b13dd37381dbeb79a9db9e383f21e5a24bcb7c7564`.
+- Downloaded ZIP integrity verified: **59 entries**, no corrupt member, install root `quake_surface_studio/__init__.py`, both version declarations 0.21.43, persistent shadow exclusion attribute and separate build/update timings present, no BMesh references remain in Eevee backend.
+- CI does not launch Blender. Blender 5.3 Geometry Nodes evaluation, Eevee shadow parity and performance are still awaiting user runtime acceptance; no speedup or full-map result is claimed.
