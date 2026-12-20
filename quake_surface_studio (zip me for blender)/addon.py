@@ -29,7 +29,7 @@ from . import bsp, color, lighting as lighting_utils, light_node_utils, material
 from . import export_validation, quake_paths, external_tools, texture_export, navigation_utils, toolbar_utils, visibility_utils, viewport_utils, palette_utils, bake_scope as bake_scope_utils, bake_stats as bake_stats_utils, image_undo
 
 
-ADDON_VERSION = (0, 21, 43)
+ADDON_VERSION = (0, 21, 44)
 
 # Quake mapping convention: one map unit is conventionally treated as one inch.
 # Blender scene units are metres, so this keeps movement and light distances intuitive.
@@ -3383,35 +3383,15 @@ def _parse_entity_float(entity, key, default):
 
 
 def _parse_light_value(entity):
-    """Read ericw/Quake light key forms: '300' or 'r g b intensity'."""
-    raw = str(entity.get('light', '300')).replace(',', ' ').split()
-    try:
-        values = [float(value) for value in raw]
-    except ValueError:
-        values = []
-    if len(values) >= 4:
-        return values[3], tuple(values[:3])
-    if len(values) == 3:
-        return 300.0, tuple(values)
-    if len(values) == 1:
-        return values[0], None
-    return 300.0, None
+    """Read ericw/Quake light values through the tested pure parser."""
+    return lighting_utils.parse_quake_light_value(entity.get('light', '300'))
 
 
 def _parse_quake_light_color(entity, embedded_color=None):
-    raw = entity.get('_color')
-    if raw:
-        try:
-            values = [float(v) for v in raw.replace(',', ' ').split()[:3]]
-        except ValueError:
-            values = []
-    else:
-        values = list(embedded_color) if embedded_color else []
-    if len(values) < 3:
-        return (1.0, 1.0, 1.0)
-    scale = 255.0 if max(values) > 1.0 else 1.0
-    return tuple(max(0.0, min(1.0, value / scale)) for value in values)
-
+    """Read _color first, then an RGB prefix embedded in the light value."""
+    return lighting_utils.parse_quake_light_color(
+        entity.get('_color'), embedded_color
+    )
 
 def _entity_spot_direction(entity, target_map):
     from mathutils import Vector
@@ -3697,6 +3677,9 @@ def _import_bsp_entities(context, obj, parsed, unit_scale, flip_z=False):
         origin = _parse_entity_vector(entity.get('origin'))
         intensity, embedded_color = _parse_light_value(entity)
         color_rgb = _parse_quake_light_color(entity, embedded_color)
+        color_source = lighting_utils.quake_light_color_source(
+            entity.get('_color'), embedded_color
+        )
         light_style, style_inferred = lighting_utils.infer_entity_style(entity)
         if style_inferred:
             inferred_style_count += 1
@@ -3750,6 +3733,8 @@ def _import_bsp_entities(context, obj, parsed, unit_scale, flip_z=False):
         light_obj['qss_quake_light_style'] = int(light_style)
         light_obj['qss_quake_style_was_inferred'] = bool(style_inferred)
         light_obj['qss_quake_color'] = list(color_rgb)
+        light_obj['qss_quake_color_source'] = color_source
+        light_obj['qss_quake_color_raw'] = str(entity.get('_color') or entity.get('light', '') or '')
         light_obj['qss_energy_calibration'] = float(obj.get('qss_light_energy_calibration', 1.0))
         light_obj['qss_manual_energy_calibration'] = float(
             obj.get('qss_manual_light_energy_calibration', 1.0)
@@ -11275,9 +11260,13 @@ def _qss_diagnostics_text(context, obj):
     for light_obj in active_map_objects:
         if light_obj.type != 'LIGHT' or light_obj.get('qss_light_role') not in {'quake_entity_light', 'quake_world_sunlight'}:
             continue
-        lines.append('  {} type={} color={} energy={:.6g} W style={} inferred={} value={} delay={} range={} manual_calibration={} cycles_profile={} cycles_custom_active={} cycles_error={} light_node_tree_qss_owned={} light_node_tree={} spot_size={:.6g} spot_blend={:.6g}'.format(
+        lines.append('  {} type={} color={} entity_color={} color_source={} raw_color={!r} energy={:.6g} W temperature_enabled={} style={} inferred={} value={} delay={} range={} manual_calibration={} cycles_profile={} cycles_custom_active={} cycles_error={} light_node_tree_qss_owned={} light_node_tree={} spot_size={:.6g} spot_blend={:.6g}'.format(
             light_obj.name, light_obj.data.type, tuple(round(float(v), 4) for v in light_obj.data.color),
-            float(light_obj.data.energy), light_obj.get('qss_quake_light_style', 0),
+            tuple(round(float(v), 4) for v in light_obj.get('qss_quake_color', (1.0, 1.0, 1.0))),
+            light_obj.get('qss_quake_color_source', 'unknown'),
+            light_obj.get('qss_quake_color_raw', ''),
+            float(light_obj.data.energy), bool(getattr(light_obj.data, 'use_temperature', False)),
+            light_obj.get('qss_quake_light_style', 0),
             light_obj.get('qss_quake_style_was_inferred', False), light_obj.get('qss_quake_light_value', ''),
             light_obj.get('qss_quake_light_delay', 0), light_obj.get('qss_quake_range', ''),
             light_obj.get('qss_manual_energy_calibration', 1.0),

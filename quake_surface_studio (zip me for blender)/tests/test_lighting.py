@@ -220,6 +220,53 @@ class BlenderLivePreviewCalibrationTests(unittest.TestCase):
         self.assertEqual(minlight['energy'], 100)
 
 
+class QuakeEntityLightColorParsingTests(unittest.TestCase):
+    def test_numeric_intensity_form_defaults_to_white(self):
+        self.assertEqual(lighting.parse_quake_light_value("300"), (300.0, None))
+        self.assertEqual(lighting.parse_quake_light_color(None), (1.0, 1.0, 1.0))
+
+    def test_embedded_rgb_and_intensity_form(self):
+        intensity, embedded = lighting.parse_quake_light_value("255 32 16 240")
+        self.assertEqual(intensity, 240.0)
+        self.assertEqual(embedded, (255.0, 32.0, 16.0))
+        self.assertEqual(
+            lighting.parse_quake_light_color(None, embedded),
+            (1.0, 32.0 / 255.0, 16.0 / 255.0),
+        )
+        self.assertEqual(
+            lighting.quake_light_color_source(None, embedded), "light RGB"
+        )
+
+    def test_three_component_light_form_uses_default_intensity(self):
+        intensity, embedded = lighting.parse_quake_light_value("0.25, 0.5, 1")
+        self.assertEqual(intensity, 300.0)
+        self.assertEqual(embedded, (0.25, 0.5, 1.0))
+
+    def test_color_key_takes_priority_over_embedded_rgb(self):
+        self.assertEqual(
+            lighting.parse_quake_light_color("0 255 0", (255, 0, 0)),
+            (0.0, 1.0, 0.0),
+        )
+        self.assertEqual(
+            lighting.quake_light_color_source("0 255 0", (255, 0, 0)),
+            "_color",
+        )
+
+    def test_unit_rgb_and_malformed_values_are_bounded(self):
+        self.assertEqual(
+            lighting.parse_quake_light_color("0.2 0.4 0.8"),
+            (0.2, 0.4, 0.8),
+        )
+        self.assertEqual(
+            lighting.parse_quake_light_color("bad rgb"),
+            (1.0, 1.0, 1.0),
+        )
+        self.assertEqual(
+            lighting.parse_quake_light_color("-10 510 30"),
+            (0.0, 1.0, 30.0 / 255.0),
+        )
+
+
 if __name__ == '__main__':
     unittest.main()
 
