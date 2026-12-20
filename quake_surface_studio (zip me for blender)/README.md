@@ -4,6 +4,32 @@ The Eevee chart baker now builds its Quake-policy-filtered shadow proxy once per
 
 New diagnostics split one-time proxy build time from per-chart mask-update time. CI verifies the pure exclusion-mask logic and source-level build/update contract; Blender 5.3 Eevee render-time behavior and performance improvement still require runtime testing.
 
+# SLOPGATE 0.21.44
+
+## 0.21.44 — neutral Eevee illumination capture and entity RGB diagnostics
+
+- Fixes the black/doubly-textured Eevee bake: the production capture uses a dedicated opaque white diffuse receiver with the existing white target AOV. The source Quake texture is no longer included in captured Combined RGB; the Baked preview applies albedo once.
+- Only current-chart receiver faces use the neutral material. Non-target faces remain camera-hidden, and the persistent Quake-policy shadow proxy remains the source of shadows.
+- The production atlas sampling, 1/32 coverage floor, geometry validation and transactional commit are unchanged. Cycles bake and Quake Direct are unchanged.
+- Moves Quake entity light value and RGB parsing into Blender-independent helpers. Supports scalar intensity, RGB in the light key, and _color in 0..1 or 0..255; _color takes priority. Imported lamp custom properties and diagnostics retain the raw value and identify its colour source.
+- Adds standalone regression checks for neutral-white capture material assignment and entity colour parsing.
+
+### Colour format and current fidelity boundary
+
+- BSP entity text stores individual emitter RGB through _color or the RGB prefix in the light key.
+- Final RGB lightmap luxels are separate: QLIT v1 .lit sidecar, or BSPX RGBLIGHTING. Import prefers BSPX and otherwise validates the sibling .lit against the classic LIGHTING sample count.
+- Historical November 8, 2026 diagnostics recorded blue and red Blender Light datablock colours from the BSP entities and a chromatic imported source atlas (38/38 faces). The same report still said native light preview showed no colour.
+- Native Eevee preview is direct-light only; it has no diffuse GI. Native Cycles uses Blender diffuse bounces, but does not apply ericw's compiler _bounce, _bouncescale, or _bouncecolorscale semantics as an equivalent radiosity solver. This accounts for a missing/mismatched bounced-colour field, not yet for the historical lack of direct-light tint.
+- The importer sets Blender Light.color, and the energy-scaling path does not rewrite it. Version 0.21.44 diagnostics now print the entity RGB source/raw key, assigned Light colour and temperature-enable state. A Blender 5.3 render test remains necessary to determine whether direct tint is lost in the renderer/material path or only visually masked by the receiver albedo.
+
+### 0.21.44 build verification
+
+- Source commit: efe967498e058cab0444ba4f15562d9aa343ef90.
+- Push workflow [50617731685](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50617731685) passed Python compilation, **375 standalone tests** (2 skipped), package assembly and installer upload.
+- Installer artifact [17362264537](https://github.com/ChnuckiErdBeer/Quake-Surface-Studio/actions/runs/50617731685/artifacts/17362264537), 387,918 bytes; SHA-256 a46f66db690189c386d0a2b719cf0907745454abfab56fa968b774f84e0eb852.
+- ZIP integrity verified: 60 entries; install root quake_surface_studio/__init__.py; manifest and add-on versions both 0.21.44.
+- CI does not launch Blender. The neutral capture receiver and direct colored-light response still require a Blender 5.3 runtime test.
+
 # SLOPGATE 0.21.42
 
 ## 0.21.42 — persist Eevee bake attempt diagnostics
