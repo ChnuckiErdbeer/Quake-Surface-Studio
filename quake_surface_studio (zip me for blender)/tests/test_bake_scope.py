@@ -511,7 +511,16 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
             and node.func.id == "_build_eevee_shadow_proxy"
         ]
         self.assertEqual(len(proxy_calls), 1)
-        self.assertTrue(is_inside_loop(proxy_calls[0]))
+        self.assertFalse(is_inside_loop(proxy_calls[0]))
+
+        update_calls = [
+            node for node in ast.walk(bake_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_update_eevee_shadow_proxy"
+        ]
+        self.assertEqual(len(update_calls), 1)
+        self.assertTrue(is_inside_loop(update_calls[0]))
 
         cleanup_calls = [
             node for node in ast.walk(bake_function)
@@ -519,8 +528,7 @@ class ReceiverCoverageNormalizationTests(unittest.TestCase):
             and isinstance(node.func, ast.Name)
             and node.func.id == "cleanup_chart_shadow_proxy"
         ]
-        self.assertEqual(len(cleanup_calls), 1)
-        self.assertTrue(is_inside_loop(cleanup_calls[0]))
+        self.assertEqual(len(cleanup_calls), 0)
 
     def test_eevee_capture_scene_reuses_compositor_and_camera(self):
         module_path = Path(__file__).resolve().parent.parent / "eevee_lightmap_bake.py"
